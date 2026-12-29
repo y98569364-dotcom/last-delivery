@@ -154,9 +154,44 @@ class LastDeliveryGame {
       this.scene.environment = this.textures.sunsetEnvRT.texture;
     }
 
-    // Permanent Golden-Hour Sunset GLSL Sky Dome
+    // Permanent Golden-Hour Sunset GLSL Sky Dome + Sun Lens Flare + Golden Dust Motes
     this.skyDome = createSunsetSkyDome(this.textures);
     this.scene.add(this.skyDome.mesh);
+
+    // Subtle Golden Sunset Sun Lens Flare Sprite
+    if (this.textures.lensFlare) {
+      this.sunFlare = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: this.textures.lensFlare,
+        color: 0xffd28a,
+        transparent: true,
+        opacity: 0.62,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+      }));
+      this.sunFlare.scale.set(58, 58, 1);
+      this.scene.add(this.sunFlare);
+    }
+
+    // Atmospheric Golden Sunset Dust Motes (160 lightweight particles floating around player)
+    const moteCount = 160;
+    const motePos = new Float32Array(moteCount * 3);
+    for (let i = 0; i < moteCount; i++) {
+      motePos[i * 3] = (Math.random() - 0.5) * 44;
+      motePos[i * 3 + 1] = 0.6 + Math.random() * 8.5;
+      motePos[i * 3 + 2] = (Math.random() - 0.5) * 44;
+    }
+    const moteGeo = new THREE.BufferGeometry();
+    moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+    this.dustMotes = new THREE.Points(moteGeo, new THREE.PointsMaterial({
+      color: 0xffdba0,
+      size: 0.14,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }));
+    this.scene.add(this.dustMotes);
 
     // Build merged & instanced 2-district city
     this.city = buildCity(this.scene, this.textures);
@@ -179,7 +214,7 @@ class LastDeliveryGame {
     this.player.reset(this.city.playerSpawn);
 
     // Traffic & Reactive Pedestrians
-    this.worldAgents = new TrafficAndCrowd(this.scene, this.textures, this.dynamicColliders, onSubtitle);
+    this.worldAgents = new TrafficAndCrowd(this.scene, this.textures, this.dynamicColliders, onSubtitle, this.audio, this.city.trafficLightMats);
 
     // Scooter rides against city + traffic cars; Player on foot ALSO collides against parked scooter!
     this.vehicleColliders = [...this.city.colliders, ...this.dynamicColliders];
@@ -335,6 +370,9 @@ class LastDeliveryGame {
       this.player.yaw = this.scooter.yaw;
       this.player.pitch = 0;
       this.audio.updateScooterAudio(false, 0, 0, false);
+      this.audio.playScooterMount();
+      this.camera.fov = 68;
+      this.camera.updateProjectionMatrix();
 
       if (this.delivery.pizzaOnScooter && this.delivery.activeSpot) {
         const dCust = Math.hypot(this.player.pos.x - this.delivery.activeSpot.x, this.player.pos.z - this.delivery.activeSpot.z);
@@ -348,7 +386,8 @@ class LastDeliveryGame {
         this.player.pistolView.group.visible = false;
         this.isRiding = true;
         this.scooter.riderLookYaw = 0;
-        this.scooter.riderLookPitch = -0.06;
+        this.scooter.riderLookPitch = -0.07;
+        this.audio.playScooterMount();
       }
     }
   }
@@ -491,6 +530,16 @@ class LastDeliveryGame {
       this.sunLight.target.position.set(pPos.x, 0, pPos.z);
       this.sunLight.target.updateMatrixWorld();
 
+      if (this.sunFlare) {
+        this.sunFlare.position.set(pPos.x - 175, 58, pPos.z - 135);
+        this.sunFlare.material.opacity = this.horror.active ? 0.08 : 0.62;
+      }
+      if (this.dustMotes) {
+        this.dustMotes.position.set(pPos.x, Math.sin(this.elapsed * 0.45) * 0.25, pPos.z);
+        this.dustMotes.rotation.y = this.elapsed * 0.02;
+        this.dustMotes.visible = !this.horror.active;
+      }
+
       this.worldAgents.update(
         dt,
         pPos,
@@ -498,7 +547,8 @@ class LastDeliveryGame {
         Math.abs(this.scooter.speed),
         this.city.parkedVehicles,
         this.elapsed,
-        this.city.colliders
+        this.city.colliders,
+        this._getActiveYaw()
       );
 
       this.delivery.update(

@@ -1,7 +1,7 @@
 {
   "name": "last-delivery",
   "private": true,
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "LAST DELIVERY V2.0 - Golden-Hour Sunset Open-World 3D Delivery & Survival-Horror Mobile Game (Three.js + Vite + Capacitor)",
   "type": "module",
   "scripts": {

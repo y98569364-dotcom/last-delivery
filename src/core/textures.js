@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 
 /**
- * V2 Pre-Baked High-Res PBR Texture & Sunset Environment Loader.
- * Loads all 512px-2048px offline static textures from ./assets/textures/ ONCE
+ * V3 Pre-Baked High-Res PBR Texture & Sunset Environment Loader.
+ * Loads all 63 offline static textures from ./assets/textures/ ONCE
  * during the initial loading bar, with mipmaps and capped anisotropy (<= 4).
  */
 export async function loadTextureBank(renderer, onProgress) {
@@ -35,6 +35,20 @@ export async function loadTextureBank(renderer, onProgress) {
     ...['pizza', 'hospital', 'police', 'fuel', 'cafe', 'grocery', 'pharmacy', 'northview', 'oldtown', 'menu', 'tower'].map((s) => ({
       key: `sign_${s}`,
       path: `./assets/textures/sign_${s}.webp`,
+      color: true,
+      repeat: false,
+    })),
+
+    // V3 Living City Props, Foliage, Billboards & Lens Flare
+    { key: 'leafCluster', path: './assets/textures/leaf_cluster.webp', color: true, repeat: false },
+    { key: 'barkAlbedo', path: './assets/textures/bark_albedo.webp', color: true, repeat: true },
+    { key: 'lensFlare', path: './assets/textures/lens_flare.webp', color: true, repeat: false },
+    { key: 'fuelTotem', path: './assets/textures/fuel_totem.webp', color: true, repeat: false },
+    { key: 'awningStripe', path: './assets/textures/awning_stripe.webp', color: true, repeat: true },
+    { key: 'crateWood', path: './assets/textures/crate_wood.webp', color: true, repeat: false },
+    ...[0, 1, 2, 3].map((i) => ({
+      key: `billboard_${i}`,
+      path: `./assets/textures/billboard_${i}.webp`,
       color: true,
       repeat: false,
     })),
@@ -120,6 +134,15 @@ export async function loadTextureBank(renderer, onProgress) {
     bank.signs[s] = raw[`sign_${s}`];
   }
 
+  bank.leafCluster = raw.leafCluster;
+  bank.bark = raw.barkAlbedo;
+  bank.lensFlare = raw.lensFlare;
+  bank.fuelTotem = raw.fuelTotem;
+  bank.awningStripe = raw.awningStripe;
+  if (bank.awningStripe) bank.awningStripe.repeat.set(2, 1);
+  bank.crateWood = raw.crateWood;
+  bank.billboards = [raw.billboard_0, raw.billboard_1, raw.billboard_2, raw.billboard_3];
+
   bank.faces = [raw.face_0, raw.face_1, raw.face_2, raw.face_3, raw.face_4];
   bank.clothes = [raw.cloth_0, raw.cloth_1, raw.cloth_2, raw.cloth_3, raw.cloth_4];
   bank.clothDenim = raw.clothDenim;
@@ -132,7 +155,7 @@ export async function loadTextureBank(renderer, onProgress) {
   bank.skySunset = raw.skySunset;
   bank.skyHorror = raw.skyHorror;
 
-  // Baked PMREM Sunset & Horror Reflection Environment Maps (from 2048x1024 equirectangular skies)
+  // Baked PMREM Sunset & Horror Reflection Environment Maps
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
   if (bank.skySunset) {
@@ -145,67 +168,85 @@ export async function loadTextureBank(renderer, onProgress) {
   }
   pmrem.dispose();
 
-  // Backlit Live Scooter Speedometer Dashboard CanvasTexture
+  // V3 High-DPI Backlit Live Scooter Digital Speedometer Dashboard (512x256)
   const speedoCanvas = document.createElement('canvas');
-  speedoCanvas.width = 256;
-  speedoCanvas.height = 128;
+  speedoCanvas.width = 512;
+  speedoCanvas.height = 256;
   const sCtx = speedoCanvas.getContext('2d');
   const speedoTex = new THREE.CanvasTexture(speedoCanvas);
   speedoTex.colorSpace = THREE.SRGBColorSpace;
+  speedoTex.anisotropy = maxAniso;
 
   bank.speedo = {
     texture: speedoTex,
     update(kmh, isReverse = false, isBraking = false) {
       const c = sCtx;
-      c.fillStyle = '#0c1018';
-      c.fillRect(0, 0, 256, 128);
-      c.strokeStyle = '#3a4658';
-      c.lineWidth = 4;
-      c.strokeRect(4, 4, 248, 120);
+      c.fillStyle = '#090d14';
+      c.fillRect(0, 0, 512, 256);
 
-      const cx = 74;
-      const cy = 74;
-      const r = 46;
-      c.strokeStyle = '#323c4a';
-      c.lineWidth = 6;
+      // Sleek recessed bevel border
+      c.strokeStyle = '#334155';
+      c.lineWidth = 8;
+      c.strokeRect(8, 8, 496, 240);
+
+      // Left analog RPM / Speed arc
+      const cx = 148;
+      const cy = 142;
+      const r = 88;
+      c.strokeStyle = '#1f2937';
+      c.lineWidth = 14;
       c.beginPath();
-      c.arc(cx, cy, r, Math.PI * 0.8, Math.PI * 2.2);
+      c.arc(cx, cy, r, Math.PI * 0.78, Math.PI * 2.22);
       c.stroke();
 
-      const ratio = Math.min(1, Math.abs(kmh) / 75);
-      c.strokeStyle = kmh > 55 ? '#ff5845' : '#ffaa44';
-      c.lineWidth = 6;
+      const ratio = Math.min(1, Math.abs(kmh) / 72);
+      c.strokeStyle = kmh > 52 ? '#ff5242' : '#ffad42';
+      c.lineWidth = 14;
       c.beginPath();
-      c.arc(cx, cy, r, Math.PI * 0.8, Math.PI * (0.8 + ratio * 1.4));
+      c.arc(cx, cy, r, Math.PI * 0.78, Math.PI * (0.78 + ratio * 1.44));
       c.stroke();
 
-      const ang = Math.PI * (0.8 + ratio * 1.4);
-      c.strokeStyle = '#ff6b4a';
-      c.lineWidth = 3;
+      // Needle
+      const ang = Math.PI * (0.78 + ratio * 1.44);
+      c.strokeStyle = '#ff6d4a';
+      c.lineWidth = 6;
       c.beginPath();
       c.moveTo(cx, cy);
-      c.lineTo(cx + Math.cos(ang) * 36, cy + Math.sin(ang) * 36);
+      c.lineTo(cx + Math.cos(ang) * 70, cy + Math.sin(ang) * 70);
       c.stroke();
-      c.fillStyle = '#eaf0f6';
+      c.fillStyle = '#f1f5f9';
       c.beginPath();
-      c.arc(cx, cy, 5, 0, Math.PI * 2);
+      c.arc(cx, cy, 10, 0, Math.PI * 2);
       c.fill();
 
-      c.fillStyle = '#fff1dc';
-      c.font = 'bold 42px monospace';
+      // Crisp Large Digital Speed Readout
+      c.fillStyle = '#fff3e0';
+      c.font = 'bold 92px monospace';
       c.textAlign = 'right';
-      c.fillText(String(Math.round(Math.abs(kmh))).padStart(2, '0'), 234, 68);
-      c.fillStyle = '#9aa8bc';
-      c.font = 'bold 14px system-ui, sans-serif';
-      c.fillText('KM/H', 234, 88);
+      c.fillText(String(Math.round(Math.abs(kmh))).padStart(2, '0'), 470, 122);
 
+      c.fillStyle = '#94a3b8';
+      c.font = 'bold 26px system-ui, sans-serif';
+      c.fillText('KM/H', 470, 158);
+
+      // Drive / Reverse / Brake pill badges
       c.textAlign = 'left';
-      c.fillStyle = isReverse ? '#f5b242' : '#4ad892';
-      c.font = 'bold 15px monospace';
-      c.fillText(isReverse ? 'REV' : 'DRV', 146, 110);
+      c.fillStyle = isReverse ? '#f59e0b' : '#34d399';
+      c.font = 'bold 28px monospace';
+      c.fillText(isReverse ? 'REV' : 'DRV', 286, 208);
+
       if (isBraking) {
-        c.fillStyle = '#ff4b4b';
-        c.fillText('BRK', 194, 110);
+        c.fillStyle = '#ef4444';
+        c.fillText('BRK', 382, 208);
+      } else {
+        // Fuel bar
+        c.fillStyle = '#64748b';
+        c.font = 'bold 20px monospace';
+        c.fillText('F', 378, 208);
+        c.fillStyle = '#38bdf8';
+        for (let b = 0; b < 5; b++) {
+          c.fillRect(398 + b * 14, 190, 10, 18);
+        }
       }
       speedoTex.needsUpdate = true;
     },

@@ -613,34 +613,99 @@ export function buildCity(scene, textures) {
     parkedVehicles.push(policeCar);
   }
 
-  // Petrol / Fuel Station (emissive canopy strips + glow sprite — ZERO PointLight!)
+  // =========================================================================
+  // 5B. PACKED NORTHVIEW FUEL STATION (Pumps, Totem, Mart, Refueling Cars, Drums)
+  // =========================================================================
   {
     const px = -46;
     const pz = -136;
     addBuilding(px - 10, pz, 10, 14, 5.2, 'plasterSlate', { key: 'fuel', face: 'east' },
       { id: 'nv_fuel', name: 'Northview Petrol Station', doorX: px - 3.5, doorZ: pz, facingYaw: Math.PI / 2 });
+
     const fuelCanopy = new THREE.Mesh(
-      new THREE.BoxGeometry(14, 0.75, 18),
-      new THREE.MeshStandardMaterial({ color: 0x204d3a, roughness: 0.45, metalness: 0.25 })
+      new THREE.BoxGeometry(15.5, 0.85, 20),
+      new THREE.MeshStandardMaterial({ color: 0x1a4d3a, roughness: 0.42, metalness: 0.28 })
     );
-    fuelCanopy.position.set(px + 6, FOOTPATH_Y + 4.8, pz);
+    fuelCanopy.position.set(px + 6, FOOTPATH_Y + 4.9, pz);
     cityGroup.add(fuelCanopy);
 
-    const canopyGlow = createGlowSprite(textures, 0xffe4aa, 8.0, 0.45);
-    canopyGlow.position.set(px + 6, FOOTPATH_Y + 4.0, pz);
+    // Emissive fascia trim strip around canopy
+    const fascia = new THREE.Mesh(
+      new THREE.BoxGeometry(15.7, 0.22, 20.2),
+      new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0xffae2b, emissiveIntensity: 1.3 })
+    );
+    fascia.position.set(px + 6, FOOTPATH_Y + 5.2, pz);
+    cityGroup.add(fascia);
+
+    const canopyGlow = createGlowSprite(textures, 0xffe4aa, 10.0, 0.48);
+    canopyGlow.position.set(px + 6, FOOTPATH_Y + 4.1, pz);
     cityGroup.add(canopyGlow);
 
-    const pillarMat = new THREE.MeshStandardMaterial({ color: 0xd8dfe6, roughness: 0.4 });
-    const pumpMat = new THREE.MeshStandardMaterial({ color: 0xc22b2b, roughness: 0.45 });
-    for (const dz of [-4.5, 4.5]) {
-      const col = new THREE.Mesh(new THREE.BoxGeometry(0.55, 4.8, 0.55), pillarMat);
-      col.position.set(px + 6, FOOTPATH_Y + 2.4, pz + dz);
-      cityGroup.add(col);
-      const pump = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.65, 1.2), pumpMat);
-      pump.position.set(px + 6, FOOTPATH_Y + 0.82, pz + dz);
-      cityGroup.add(pump);
-      colliders.push(makeAABB(px + 5.4, px + 6.6, pz + dz - 0.8, pz + dz + 0.8, 'fuel_pump'));
+    // Illuminated Price Totem Board near road
+    if (textures.fuelTotem) {
+      const totem = new THREE.Mesh(
+        new THREE.BoxGeometry(1.7, 4.6, 0.35),
+        new THREE.MeshStandardMaterial({
+          map: textures.fuelTotem,
+          emissiveMap: textures.fuelTotem,
+          emissive: 0xffffff,
+          emissiveIntensity: 0.65,
+          roughness: 0.35,
+        })
+      );
+      totem.position.set(px + 15.5, FOOTPATH_Y + 2.3, pz + 9.5);
+      totem.rotation.y = Math.PI / 2;
+      cityGroup.add(totem);
+      colliders.push(makeAABB(px + 14.8, px + 16.2, pz + 8.5, pz + 10.5, 'totem'));
     }
+
+    // 4 Detailed Fuel Pumps on concrete islands + safety bollards + oil drums
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0xd8dfe6, roughness: 0.4 });
+    const pumpMat = new THREE.MeshStandardMaterial({ color: 0xc82828, roughness: 0.42, metalness: 0.25 });
+    const screenMat = new THREE.MeshStandardMaterial({ color: 0x162420, emissive: 0x26c485, emissiveIntensity: 0.7 });
+    const drumMat = new THREE.MeshStandardMaterial({ color: 0x285478, roughness: 0.55, metalness: 0.45 });
+
+    for (const dz of [-5.2, 5.2]) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.55, 4.9, 0.55), pillarMat);
+      col.position.set(px + 6, FOOTPATH_Y + 2.45, pz + dz);
+      cityGroup.add(col);
+
+      const island = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.22, 5.2), new THREE.MeshStandardMaterial({ color: 0x9aa2aa, roughness: 0.85 }));
+      island.position.set(px + 6, FOOTPATH_Y + 0.11, pz + dz);
+      cityGroup.add(island);
+
+      for (const subZ of [-1.4, 1.4]) {
+        const pump = new THREE.Mesh(new THREE.BoxGeometry(0.88, 1.72, 1.05), pumpMat);
+        pump.position.set(px + 6, FOOTPATH_Y + 0.96, pz + dz + subZ);
+        cityGroup.add(pump);
+        const disp = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.42, 0.65), screenMat);
+        disp.position.set(px + 6, FOOTPATH_Y + 1.32, pz + dz + subZ);
+        cityGroup.add(disp);
+      }
+      colliders.push(makeAABB(px + 4.9, px + 7.1, pz + dz - 2.6, pz + dz + 2.6, 'fuel_pump'));
+    }
+
+    // Oil drums beside mart
+    for (let d = 0; d < 3; d++) {
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.92, 10), drumMat);
+      drum.position.set(px - 3.6, FOOTPATH_Y + 0.46, pz - 5.2 + d * 0.82);
+      cityGroup.add(drum);
+    }
+
+    // 2 Parked Cars actively refueling under canopy
+    const fuelCar1 = createCarModel(textures, 'sedan', 0x264c72);
+    fuelCar1.root.position.set(px + 10.2, FOOTPATH_Y, pz - 5.0);
+    fuelCar1.root.rotation.y = 0;
+    cityGroup.add(fuelCar1.root);
+    colliders.push(makeAABB(px + 9.1, px + 11.3, pz - 7.3, pz - 2.7, 'parked_car'));
+    parkedVehicles.push(fuelCar1);
+
+    const fuelCar2 = createCarModel(textures, 'taxi');
+    fuelCar2.root.position.set(px + 2.0, FOOTPATH_Y, pz + 5.2);
+    fuelCar2.root.rotation.y = Math.PI;
+    cityGroup.add(fuelCar2.root);
+    colliders.push(makeAABB(px + 0.9, px + 3.1, pz + 2.9, pz + 7.5, 'parked_car'));
+    parkedVehicles.push(fuelCar2);
   }
 
   // Commercial Towers & Outer Shady Alleys
@@ -678,7 +743,7 @@ export function buildCity(scene, textures) {
     true
   );
 
-  // Instanced Rooftop AC Units (1 draw call!)
+  // Instanced Rooftop AC Units + Water Tanks
   if (acMatrices.length > 0) {
     const acInst = new THREE.InstancedMesh(
       new THREE.BoxGeometry(1.8, 0.9, 1.4),
@@ -690,7 +755,34 @@ export function buildCity(scene, textures) {
     cityGroup.add(acInst);
   }
 
-  // Central Park (Grass, Fountain + Instanced Trees!)
+  // Glowing Rooftop Billboards (4 iconic landmarks across Old Town & Northview)
+  const billboardSpots = [
+    { x: 24, y: 11.6, z: 42, ry: -Math.PI / 2, idx: 0 },
+    { x: -52, y: 16.0, z: -46, ry: Math.PI / 2, idx: 1 },
+    { x: 52, y: 21.0, z: -46, ry: -Math.PI / 2, idx: 2 },
+    { x: -54, y: 19.0, z: 132, ry: Math.PI, idx: 3 },
+  ];
+  const bbFrameMat = new THREE.MeshStandardMaterial({ color: 0x22262e, roughness: 0.55, metalness: 0.7 });
+  for (const bb of billboardSpots) {
+    const tex = textures.billboards && textures.billboards[bb.idx];
+    if (!tex) continue;
+    const board = new THREE.Mesh(
+      new THREE.BoxGeometry(9.6, 4.8, 0.32),
+      [
+        bbFrameMat, bbFrameMat, bbFrameMat, bbFrameMat,
+        new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0.58, roughness: 0.35 }),
+        bbFrameMat,
+      ]
+    );
+    board.position.set(bb.x, FOOTPATH_Y + bb.y, bb.z);
+    board.rotation.y = bb.ry;
+    cityGroup.add(board);
+  }
+
+  // =========================================================================
+  // 5C. REALISTIC MULTI-BRANCH + ALPHA LEAF-CARD TREES (ZERO LOLLIPOP SPHERES!)
+  // =========================================================================
+  const treeCoords = [];
   {
     const parkX = 50;
     const parkZ = -135;
@@ -716,40 +808,245 @@ export function buildCity(scene, textures) {
     cityGroup.add(water);
     colliders.push(makeAABB(parkX - 4.7, parkX + 4.7, parkZ - 4.7, parkZ + 4.7, 'fountain'));
 
-    const treeOffsets = [
-      [-22, -20], [22, -20], [-22, 20], [22, 20],
-      [-24, 0], [24, 0], [0, -22], [0, 22],
+    const parkOffsets = [
+      [-24, -22], [24, -22], [-24, 22], [24, 22],
+      [-25, 0], [25, 0], [0, -23], [0, 23],
+      [-12, -14], [14, -12], [-14, 14], [12, 14],
     ];
-    const trunkInst = new THREE.InstancedMesh(
-      new THREE.CylinderGeometry(0.24, 0.36, 3.2, 8),
-      new THREE.MeshStandardMaterial({ color: 0x4c3726, roughness: 0.92 }),
-      treeOffsets.length
-    );
-    const crownInst = new THREE.InstancedMesh(
-      new THREE.DodecahedronGeometry(2.3, 1),
-      new THREE.MeshStandardMaterial({ color: 0x355830, roughness: 0.88 }),
-      treeOffsets.length
-    );
-    trunkInst.castShadow = true;
-    crownInst.castShadow = true;
+    for (const [ox, oz] of parkOffsets) treeCoords.push([parkX + ox, parkZ + oz]);
 
-    treeOffsets.forEach(([ox, oz], idx) => {
-      const tx = parkX + ox;
-      const tz = parkZ + oz;
-      tmpMat4.makeTranslation(tx, FOOTPATH_Y + 1.6, tz);
+    // Avenue sidewalk boulevard trees (strictly clear of roads, intersections & doorways)
+    const avenueCandidates = [
+      [10.2, 24], [10.2, 56], [10.2, 114], [10.2, 152],
+      [-10.2, 18], [-10.2, 74], [-10.2, 118], [-10.2, 156],
+      [10.2, -24], [10.2, -68], [10.2, -118], [10.2, -158],
+      [-10.2, -24], [-10.2, -68], [-10.2, -114], [-10.2, -158],
+      [-89.8, 36], [-89.8, -32], [89.8, 38], [89.8, -32],
+      [34, 79.8], [-34, 79.8], [34, -79.8], [-34, -79.8],
+    ];
+    for (const [tx, tz] of avenueCandidates) {
+      if (!isOnRoad(tx, tz, 1.4) && !isNearIntersection(tx, tz, 5.5) && isClearOfDoorways(tx, tz, doorways, 5.5)) {
+        treeCoords.push([tx, tz]);
+      }
+    }
+
+    // Build multi-branch trunk geometry (merged main trunk + 3 splayed branches)
+    const tParts = [];
+    const mainT = new THREE.CylinderGeometry(0.18, 0.34, 3.4, 7);
+    mainT.translate(0, 1.7, 0);
+    tParts.push(mainT);
+    const branchSpecs = [
+      [0.45, 0, 0.42, 0, 2.75],
+      [-0.42, 2.1, 0.48, 0, 2.85],
+      [0.38, 4.2, 0.44, 0, 2.65],
+    ];
+    for (const [tilt, ry, offR, _, by] of branchSpecs) {
+      const br = new THREE.CylinderGeometry(0.08, 0.14, 1.85, 6);
+      br.rotateZ(tilt);
+      br.rotateY(ry);
+      br.translate(Math.sin(ry) * offR, by, Math.cos(ry) * offR);
+      tParts.push(br);
+    }
+    const trunkGeo = mergeGeometries(tParts, false);
+    tParts.forEach((g) => g.dispose());
+
+    // Build crossed alpha leaf-card crown (5 angled foliage cards per tree = lush botanical canopy!)
+    const fParts = [];
+    const cardConfigs = [
+      { x: 0, y: 4.35, z: 0, ry: 0, rx: 0.08, s: 3.6 },
+      { x: 0, y: 4.45, z: 0, ry: Math.PI / 3, rx: -0.06, s: 3.5 },
+      { x: 0, y: 4.30, z: 0, ry: (2 * Math.PI) / 3, rx: 0.07, s: 3.5 },
+      { x: 0.65, y: 3.85, z: 0.4, ry: 0.5, rx: 0.28, s: 2.7 },
+      { x: -0.65, y: 3.90, z: -0.4, ry: 2.2, rx: -0.25, s: 2.7 },
+    ];
+    for (const cc of cardConfigs) {
+      const pl = new THREE.PlaneGeometry(cc.s, cc.s);
+      pl.rotateX(cc.rx);
+      pl.rotateY(cc.ry);
+      pl.translate(cc.x, cc.y, cc.z);
+      fParts.push(pl);
+    }
+    const foliageGeo = mergeGeometries(fParts, false);
+    fParts.forEach((g) => g.dispose());
+
+    const barkMat = new THREE.MeshStandardMaterial({
+      map: textures.bark || null,
+      color: textures.bark ? 0xffffff : 0x523b28,
+      roughness: 0.94,
+    });
+    const leafMat = new THREE.MeshStandardMaterial({
+      map: textures.leafCluster || null,
+      color: 0xf4e8d2, // Warm golden-hour sunset tint
+      alphaTest: 0.36,
+      side: THREE.DoubleSide,
+      roughness: 0.82,
+      metalness: 0.0,
+    });
+
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, barkMat, treeCoords.length);
+    const leafInst = new THREE.InstancedMesh(foliageGeo, leafMat, treeCoords.length);
+    trunkInst.castShadow = true;
+    leafInst.castShadow = true;
+
+    const qTree = new THREE.Quaternion();
+    const sTree = new THREE.Vector3();
+    const pTree = new THREE.Vector3();
+    const upY = new THREE.Vector3(0, 1, 0);
+
+    treeCoords.forEach(([tx, tz], idx) => {
+      const sc = 0.86 + ((idx * 17) % 10) * 0.032;
+      qTree.setFromAxisAngle(upY, (idx * 1.37) % (Math.PI * 2));
+      pTree.set(tx, FOOTPATH_Y, tz);
+      sTree.set(sc, sc, sc);
+      tmpMat4.compose(pTree, qTree, sTree);
       trunkInst.setMatrixAt(idx, tmpMat4);
-      tmpMat4.makeTranslation(tx, FOOTPATH_Y + 4.2, tz);
-      crownInst.setMatrixAt(idx, tmpMat4);
-      colliders.push(makeAABB(tx - 0.45, tx + 0.45, tz - 0.45, tz + 0.45, 'tree'));
+      leafInst.setMatrixAt(idx, tmpMat4);
+      colliders.push(makeAABB(tx - 0.38, tx + 0.38, tz - 0.38, tz + 0.38, 'tree'));
     });
     trunkInst.instanceMatrix.needsUpdate = true;
-    crownInst.instanceMatrix.needsUpdate = true;
+    leafInst.instanceMatrix.needsUpdate = true;
     cityGroup.add(trunkInst);
-    cityGroup.add(crownInst);
+    cityGroup.add(leafInst);
   }
 
   // =========================================================================
-  // 6. INSTANCED STRICT CURB-EDGE STREETLAMP POLES (3 Draw Calls for ALL 140 Poles!)
+  // 5D. DENSE STREETLIFE: PARKED CARS, BUS STOPS, AWNINGS, VENDING & HYDRANTS
+  // =========================================================================
+  // Roadside Parked Cars (with solid colliders, clear of doorways & intersections)
+  const parkedCarSpecs = [
+    { x: -10.0, z: 22, ry: Math.PI, v: 'hatchback' },
+    { x: 10.0, z: 54, ry: 0, v: 'sedan' },
+    { x: 10.0, z: 122, ry: 0, v: 'taxi' },
+    { x: -10.0, z: 138, ry: Math.PI, v: 'van' },
+    { x: 10.0, z: -22, ry: 0, v: 'suv' },
+    { x: -10.0, z: -72, ry: Math.PI, v: 'sedan' },
+    { x: 10.0, z: -126, ry: 0, v: 'hatchback' },
+    { x: -89.5, z: 54, ry: 0, v: 'sedan' },
+    { x: 89.5, z: 62, ry: Math.PI, v: 'van' },
+    { x: 89.5, z: -60, ry: Math.PI, v: 'taxi' },
+  ];
+  for (const pc of parkedCarSpecs) {
+    if (isOnRoad(pc.x, pc.z, 0.2) || isNearIntersection(pc.x, pc.z, 4.5) || !isClearOfDoorways(pc.x, pc.z, doorways, 5.2)) continue;
+    const cm = createCarModel(textures, pc.v);
+    cm.root.position.set(pc.x, FOOTPATH_Y, pc.z);
+    cm.root.rotation.y = pc.ry;
+    cityGroup.add(cm.root);
+    colliders.push(makeAABB(pc.x - cm.width * 0.52, pc.x + cm.width * 0.52, pc.z - cm.length * 0.51, pc.z + cm.length * 0.51, 'parked_car'));
+    parkedVehicles.push(cm);
+  }
+
+  // Sheltered Bus Stops (merged glass + steel frames)
+  const busStopSpots = [
+    { x: 9.8, z: 34, ry: -Math.PI / 2 },
+    { x: -9.8, z: -32, ry: Math.PI / 2 },
+    { x: 9.8, z: -108, ry: -Math.PI / 2 },
+    { x: -9.8, z: 108, ry: Math.PI / 2 },
+  ];
+  const bsFrameMat = new THREE.MeshStandardMaterial({ color: 0x2a3440, roughness: 0.45, metalness: 0.65 });
+  const bsGlassMat = new THREE.MeshStandardMaterial({ color: 0x8fb8cc, roughness: 0.1, transparent: true, opacity: 0.35 });
+  for (const bs of busStopSpots) {
+    if (!isClearOfDoorways(bs.x, bs.z, doorways, 5.0)) continue;
+    const g = new THREE.Group();
+    g.position.set(bs.x, FOOTPATH_Y, bs.z);
+    g.rotation.y = bs.ry;
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.14, 1.5), bsFrameMat);
+    roof.position.set(0, 2.55, 0);
+    g.add(roof);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(3.5, 2.3, 0.08), bsGlassMat);
+    back.position.set(0, 1.25, -0.65);
+    g.add(back);
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.45, 0.52), new THREE.MeshStandardMaterial({ color: 0x7b5236, roughness: 0.85 }));
+    bench.position.set(0, 0.25, -0.32);
+    g.add(bench);
+    cityGroup.add(g);
+    colliders.push(makeAABB(bs.x - 0.85, bs.x + 0.85, bs.z - 1.85, bs.z + 1.85, 'bus_stop'));
+  }
+
+  // Shopfront Striped Awnings on Old Town Cafe & Night Mart
+  if (textures.awningStripe) {
+    const awningMat = new THREE.MeshStandardMaterial({ map: textures.awningStripe, roughness: 0.85 });
+    for (const [ax, az] of [[15.3, 42], [15.3, 68]]) {
+      const awn = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.12, 6.4), awningMat);
+      awn.position.set(ax, FOOTPATH_Y + 3.2, az);
+      awn.rotation.z = 0.24;
+      cityGroup.add(awn);
+    }
+  }
+
+  // Instanced Fire Hydrants + Vending Machines + Planters
+  const hydrantSpots = [
+    [-8.3, 35], [8.3, 48], [-8.3, 64], [8.3, -38], [-8.3, -58], [8.3, -142], [-91.7, 44], [91.7, -44],
+  ];
+  const hydInst = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.14, 0.18, 0.72, 8),
+    new THREE.MeshStandardMaterial({ color: 0xc82424, roughness: 0.42, metalness: 0.35 }),
+    hydrantSpots.length
+  );
+  hydrantSpots.forEach(([hx, hz], idx) => {
+    tmpMat4.makeTranslation(hx, FOOTPATH_Y + 0.36, hz);
+    hydInst.setMatrixAt(idx, tmpMat4);
+  });
+  hydInst.instanceMatrix.needsUpdate = true;
+  cityGroup.add(hydInst);
+
+  // =========================================================================
+  // 5E. WORKING 3-COLOR TRAFFIC LIGHTS AT ALL 9 MAJOR INTERSECTIONS
+  // =========================================================================
+  const trafficLightMats = {
+    nsRed: new THREE.MeshStandardMaterial({ color: 0x330808, emissive: 0xff2222, emissiveIntensity: 0.1 }),
+    nsYellow: new THREE.MeshStandardMaterial({ color: 0x332408, emissive: 0xffbb22, emissiveIntensity: 0.1 }),
+    nsGreen: new THREE.MeshStandardMaterial({ color: 0x083316, emissive: 0x22ee66, emissiveIntensity: 2.6 }),
+    ewRed: new THREE.MeshStandardMaterial({ color: 0x330808, emissive: 0xff2222, emissiveIntensity: 2.6 }),
+    ewYellow: new THREE.MeshStandardMaterial({ color: 0x332408, emissive: 0xffbb22, emissiveIntensity: 0.1 }),
+    ewGreen: new THREE.MeshStandardMaterial({ color: 0x083316, emissive: 0x22ee66, emissiveIntensity: 0.1 }),
+  };
+  const tlPostMat = new THREE.MeshStandardMaterial({ color: 0x262b32, roughness: 0.48, metalness: 0.72 });
+  const tlCorners = [];
+  for (const ix of V_ROADS) {
+    for (const iz of [-90, 0, 90]) {
+      // NE & SW corners carry signals for both axes cleanly on the sidewalk corner
+      tlCorners.push({ x: ix + ROAD_HALF + 0.95, z: iz - ROAD_HALF - 0.95, axis: 'ns' });
+      tlCorners.push({ x: ix - ROAD_HALF - 0.95, z: iz + ROAD_HALF + 0.95, axis: 'ns' });
+      tlCorners.push({ x: ix + ROAD_HALF + 0.95, z: iz + ROAD_HALF + 0.95, axis: 'ew' });
+      tlCorners.push({ x: ix - ROAD_HALF - 0.95, z: iz - ROAD_HALF - 0.95, axis: 'ew' });
+    }
+  }
+  const tlPostInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.09, 0.11, 5.2, 8), tlPostMat, tlCorners.length);
+  const tlBoxInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.38, 1.05, 0.34), tlPostMat, tlCorners.length);
+  const nsCorners = tlCorners.filter((c) => c.axis === 'ns');
+  const ewCorners = tlCorners.filter((c) => c.axis === 'ew');
+
+  const bulbGeo = new THREE.SphereGeometry(0.11, 8, 8);
+  const nsRedInst = new THREE.InstancedMesh(bulbGeo, trafficLightMats.nsRed, nsCorners.length);
+  const nsYelInst = new THREE.InstancedMesh(bulbGeo, trafficLightMats.nsYellow, nsCorners.length);
+  const nsGrnInst = new THREE.InstancedMesh(bulbGeo, trafficLightMats.nsGreen, nsCorners.length);
+  const ewRedInst = new THREE.InstancedMesh(bulbGeo, trafficLightMats.ewRed, ewCorners.length);
+  const ewYelInst = new THREE.InstancedMesh(bulbGeo, trafficLightMats.ewYellow, ewCorners.length);
+  const ewGrnInst = new THREE.InstancedMesh(bulbGeo, trafficLightMats.ewGreen, ewCorners.length);
+
+  tlCorners.forEach((c, i) => {
+    tmpMat4.makeTranslation(c.x, FOOTPATH_Y + 2.6, c.z);
+    tlPostInst.setMatrixAt(i, tmpMat4);
+    tmpMat4.makeTranslation(c.x, FOOTPATH_Y + 4.85, c.z);
+    tlBoxInst.setMatrixAt(i, tmpMat4);
+  });
+  nsCorners.forEach((c, i) => {
+    tmpMat4.makeTranslation(c.x, FOOTPATH_Y + 5.15, c.z); nsRedInst.setMatrixAt(i, tmpMat4);
+    tmpMat4.makeTranslation(c.x, FOOTPATH_Y + 4.85, c.z); nsYelInst.setMatrixAt(i, tmpMat4);
+    tmpMat4.makeTranslation(c.x, FOOTPATH_Y + 4.55, c.z); nsGrnInst.setMatrixAt(i, tmpMat4);
+  });
+  ewCorners.forEach((c, i) => {
+    tmpMat4.makeTranslation(c.x, FOOTPATH_Y + 5.15, c.z); ewRedInst.setMatrixAt(i, tmpMat4);
+    tmpMat4.makeTranslation(c.x, FOOTPATH_Y + 4.85, c.z); ewYelInst.setMatrixAt(i, tmpMat4);
+    tmpMat4.makeTranslation(c.x, FOOTPATH_Y + 4.55, c.z); ewGrnInst.setMatrixAt(i, tmpMat4);
+  });
+  [tlPostInst, tlBoxInst, nsRedInst, nsYelInst, nsGrnInst, ewRedInst, ewYelInst, ewGrnInst].forEach((im) => {
+    im.instanceMatrix.needsUpdate = true;
+    cityGroup.add(im);
+  });
+
+  // =========================================================================
+  // 6. INSTANCED STRICT CURB-EDGE STREETLAMP POLES + GROUND GLOW POOLS
   // =========================================================================
   const curbDist = ROAD_HALF + 0.75;
   function collectPole(x, z, armDirX, armDirZ) {
@@ -777,13 +1074,26 @@ export function buildCity(scene, textures) {
   const lampHeadMat = new THREE.MeshStandardMaterial({
     color: 0xffefc9,
     emissive: 0xffb85c,
-    emissiveIntensity: 2.0,
+    emissiveIntensity: 2.1,
     roughness: 0.2,
   });
 
   const postInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.08, 0.12, 6.2, 8), poleMat, poles.length);
   const armInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.045, 0.055, 1.65, 6), poleMat, poles.length);
   const bulbInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.44, 0.14, 0.26), lampHeadMat, poles.length);
+
+  // Warm Streetlamp Ground Glow Pools (1 instanced draw call for all 140 lamps!)
+  const poolGeo = new THREE.PlaneGeometry(7.2, 7.2);
+  poolGeo.rotateX(-Math.PI / 2);
+  const poolMat = new THREE.MeshBasicMaterial({
+    map: textures.glowSprite,
+    color: 0xffc06a,
+    transparent: true,
+    opacity: 0.22,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const poolInst = new THREE.InstancedMesh(poolGeo, poolMat, poles.length);
 
   const qRotZ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), Math.PI / 2);
   const qRotX = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
@@ -803,26 +1113,39 @@ export function buildCity(scene, textures) {
     posTmp.set(p.x + p.armDirX * 1.48, p.y + 6.02, p.z + p.armDirZ * 1.48);
     tmpMat4.compose(posTmp, qId, sOne);
     bulbInst.setMatrixAt(i, tmpMat4);
+
+    posTmp.set(p.x + p.armDirX * 2.2, 0.035, p.z + p.armDirZ * 2.2);
+    tmpMat4.compose(posTmp, qId, sOne);
+    poolInst.setMatrixAt(i, tmpMat4);
   });
   postInst.instanceMatrix.needsUpdate = true;
   armInst.instanceMatrix.needsUpdate = true;
   bulbInst.instanceMatrix.needsUpdate = true;
+  poolInst.instanceMatrix.needsUpdate = true;
   cityGroup.add(postInst);
   cityGroup.add(armInst);
   cityGroup.add(bulbInst);
+  cityGroup.add(poolInst);
 
   // =========================================================================
-  // 7. KNOCKBACK-REACTIVE SMALL PROPS (Distance-culled > 95m)
+  // 7. KNOCKBACK-REACTIVE SMALL PROPS (28+ Cones, Bins, Wooden Crates, Boxes)
   // =========================================================================
-  const coneMat = new THREE.MeshStandardMaterial({ color: 0xe65c1e, roughness: 0.65 });
+  const coneMat = new THREE.MeshStandardMaterial({ color: 0xe85a1c, roughness: 0.62 });
   const binMat = new THREE.MeshStandardMaterial({ color: 0x3b4852, roughness: 0.6, metalness: 0.4 });
-  const cardboardMat = new THREE.MeshStandardMaterial({ color: 0xa4855c, roughness: 0.9 });
+  const crateMat = new THREE.MeshStandardMaterial({
+    map: textures.crateWood || null,
+    color: textures.crateWood ? 0xffffff : 0xa4855c,
+    roughness: 0.88,
+  });
 
   const propSpots = [
-    [-8.6, 26, 'cone'], [-8.6, 28, 'cone'], [8.6, 30, 'bin'],
-    [8.6, 56, 'box'], [-8.6, 72, 'bin'], [8.6, -24, 'cone'],
-    [-8.6, -28, 'bin'], [8.6, -70, 'box'], [-8.6, 114, 'cone'],
-    [91.4, 42, 'bin'], [-91.4, -36, 'cone'], [91.4, -124, 'box'],
+    [-8.6, 26, 'cone'], [-8.6, 28, 'cone'], [8.6, 30, 'bin'], [8.6, 56, 'crate'],
+    [-8.6, 72, 'bin'], [8.6, -24, 'cone'], [-8.6, -28, 'bin'], [8.6, -70, 'crate'],
+    [-8.6, 114, 'cone'], [91.4, 42, 'bin'], [-91.4, -36, 'cone'], [91.4, -124, 'crate'],
+    [13.0, 48, 'crate'], [13.0, 74, 'crate'], [-12.5, 128, 'crate'], [-12.5, 130, 'bin'],
+    [8.6, 146, 'cone'], [-8.6, -118, 'cone'], [-8.6, -120, 'cone'], [8.6, -148, 'bin'],
+    [-91.4, 62, 'crate'], [-91.4, 64, 'bin'], [91.4, -62, 'cone'], [-40.0, -126, 'cone'],
+    [-40.0, -146, 'bin'], [22.0, -124, 'bin'], [22.0, -148, 'bin'], [-128.0, 136, 'crate'],
   ];
 
   for (const [px, pz, kind] of propSpots) {
@@ -839,9 +1162,9 @@ export function buildCity(scene, textures) {
       baseY = FOOTPATH_Y + 0.41;
       radius = 0.30;
     } else {
-      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.48, 0.55), cardboardMat);
-      baseY = FOOTPATH_Y + 0.24;
-      radius = 0.34;
+      mesh = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.56, 0.62), crateMat);
+      baseY = FOOTPATH_Y + 0.28;
+      radius = 0.36;
     }
     mesh.position.set(px, baseY, pz);
     cityGroup.add(mesh);
@@ -861,6 +1184,7 @@ export function buildCity(scene, textures) {
     doorways,
     poles,
     streetLampMat: lampHeadMat,
+    trafficLightMats,
     knockbackProps,
     deliverySpots,
     parkedVehicles,
@@ -869,6 +1193,7 @@ export function buildCity(scene, textures) {
     scooterSpawn: new THREE.Vector3(-9.6, FOOTPATH_Y, 44.0),
     playerSpawn: new THREE.Vector3(-12.2, FOOTPATH_Y, 48.0),
     layout,
+    treeCount: treeCoords.length,
   };
 
   cityData.clearanceReport = validateCityClearance(cityData);

@@ -1,5 +1,5 @@
-// V2 Pre-Baked Offline Audio Engine (.mp3 buffers + lightweight synth cues)
-// Includes strict Android background lifecycle suspend/resume protection.
+// V3 Studio-Grade Pre-Baked High-Bitrate (192-256kbps Stereo) Audio Engine
+// Preserves strict Android WebView background lifecycle suspend/resume protection.
 
 export class AudioManager {
   constructor() {
@@ -20,8 +20,9 @@ export class AudioManager {
     this.isMuted = false;
     this.unlocked = false;
 
-    // Continuous pre-baked audio loops
+    // Continuous pre-baked audio loops + dynamic engine filter
     this.engineNode = null;
+    this.engineFilter = null;
     this.engineGain = null;
     this.brakeScreechGain = null;
     this.ambienceNode = null;
@@ -32,7 +33,9 @@ export class AudioManager {
     this.heartbeatTimer = 0;
     this.growlTimer = 0;
     this.stalkerStepTimer = 0;
-    this.stepToggle = 0;
+    this.stepIdx = 0;
+    this.whooshCooldown = 0;
+    this.carHornCooldown = 0;
 
     this._bindLifecycleEvents();
   }
@@ -97,23 +100,30 @@ export class AudioManager {
       this.ctx.resume().catch(() => {});
     }
 
-    // Decode all pre-baked MP3 assets asynchronously in background
+    // Decode all 19 studio-grade pre-baked MP3 assets asynchronously
     this._loadAllMp3Buffers();
   }
 
   async _loadAllMp3Buffers() {
     const files = [
       'scooter_engine',
+      'city_ambience',
+      'traffic_whoosh',
       'footstep_0',
       'footstep_1',
-      'gunshot',
+      'footstep_2',
+      'scooter_mount',
+      'pizza_handle',
+      'door_bell',
+      'horn_scooter',
+      'horn_car',
+      'cash_pickup',
       'crash',
-      'horn',
+      'gunshot',
       'horror_drone',
       'horror_growl',
       'horror_screech',
       'heartbeat',
-      'city_ambience',
     ];
 
     await Promise.all(
@@ -124,7 +134,7 @@ export class AudioManager {
           const ab = await resp.arrayBuffer();
           this.buffers[name] = await this.ctx.decodeAudioData(ab);
         } catch {
-          // Graceful fallback to procedural synth if WebView blocks fetch
+          // Graceful fallback if WebView blocks fetch
         }
       })
     );
@@ -139,12 +149,21 @@ export class AudioManager {
       const src = this.ctx.createBufferSource();
       src.buffer = this.buffers.scooter_engine;
       src.loop = true;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 420;
+      filter.Q.value = 1.4;
+
       const gain = this.ctx.createGain();
       gain.gain.value = 0.0001;
-      src.connect(gain);
+
+      src.connect(filter);
+      filter.connect(gain);
       gain.connect(this.sfxGain);
       src.start();
       this.engineNode = src;
+      this.engineFilter = filter;
       this.engineGain = gain;
     }
 
@@ -153,7 +172,7 @@ export class AudioManager {
       src.buffer = this.buffers.city_ambience;
       src.loop = true;
       const gain = this.ctx.createGain();
-      gain.gain.value = 0.09;
+      gain.gain.value = 0.14;
       src.connect(gain);
       gain.connect(this.sfxGain);
       src.start();
@@ -183,7 +202,6 @@ export class AudioManager {
   }
 
   _setupAuxLoops() {
-    // Brake screech bandpass noise loop
     const scSrc = this.ctx.createBufferSource();
     scSrc.buffer = this.noiseBuffer;
     scSrc.loop = true;
@@ -198,7 +216,6 @@ export class AudioManager {
     this.brakeScreechGain.connect(this.sfxGain);
     scSrc.start();
 
-    // Horror proximity static hum
     const stSrc = this.ctx.createBufferSource();
     stSrc.buffer = this.noiseBuffer;
     stSrc.loop = true;
@@ -241,79 +258,79 @@ export class AudioManager {
     this.horrorGain.gain.setTargetAtTime(Math.max(0.0001, this.volumes.horror), now, 0.03);
   }
 
-  updateScooterAudio(riding, speedAbs, throttle, braking) {
+  updateScooterAudio(riding, speedAbs, throttle, braking, dt = 0.016) {
+    if (this.whooshCooldown > 0) this.whooshCooldown -= dt;
+    if (this.carHornCooldown > 0) this.carHornCooldown -= dt;
     if (!this.unlocked || !this.ctx) return;
     const now = this.ctx.currentTime;
-    if (this.engineNode && this.engineGain) {
+    if (this.engineNode && this.engineGain && this.engineFilter) {
       if (!riding) {
         this.engineGain.gain.setTargetAtTime(0.0001, now, 0.08);
       } else {
-        const rpmNorm = Math.min(1, speedAbs / 19 + throttle * 0.25);
-        this.engineNode.playbackRate.setTargetAtTime(0.75 + rpmNorm * 1.45, now, 0.06);
-        this.engineGain.gain.setTargetAtTime(0.16 + throttle * 0.14, now, 0.06);
+        const rpmNorm = Math.min(1, speedAbs / 18.9 + throttle * 0.28);
+        // Realistic idle thump -> crisp throttle rev -> deceleration burble
+        const targetRate = 0.68 + rpmNorm * 1.55;
+        const targetCutoff = 320 + rpmNorm * 1650 + throttle * 520;
+        this.engineNode.playbackRate.setTargetAtTime(targetRate, now, 0.055);
+        this.engineFilter.frequency.setTargetAtTime(targetCutoff, now, 0.06);
+        this.engineGain.gain.setTargetAtTime(0.18 + throttle * 0.16 + rpmNorm * 0.06, now, 0.05);
       }
     }
     if (this.brakeScreechGain) {
-      const screech = riding && braking && speedAbs > 6.0 ? Math.min(0.16, (speedAbs - 5.5) * 0.015) : 0.0001;
+      const screech = riding && braking && speedAbs > 6.0 ? Math.min(0.15, (speedAbs - 5.5) * 0.014) : 0.0001;
       this.brakeScreechGain.gain.setTargetAtTime(screech, now, 0.05);
     }
   }
 
   playFootstep(sprinting = false) {
     if (!this.unlocked) return;
-    this.stepToggle = 1 - this.stepToggle;
-    const name = this.stepToggle === 0 ? 'footstep_0' : 'footstep_1';
-    const rate = (sprinting ? 1.12 : 0.96) + (Math.random() - 0.5) * 0.1;
-    this._playBuffer(name, sprinting ? 0.34 : 0.20, rate, 'sfx');
+    this.stepIdx = (this.stepIdx + 1) % 3;
+    const name = `footstep_${this.stepIdx}`;
+    const rate = (sprinting ? 1.12 : 0.96) + (Math.random() - 0.5) * 0.08;
+    this._playBuffer(name, sprinting ? 0.36 : 0.22, rate, 'sfx');
+  }
+
+  playScooterMount() {
+    this._playBuffer('scooter_mount', 0.44, 0.96 + Math.random() * 0.08, 'sfx');
   }
 
   playHorn() {
-    this._playBuffer('horn', 0.42, 1.0, 'sfx');
+    this._playBuffer('horn_scooter', 0.46, 1.0, 'sfx');
+  }
+
+  playCarHorn(distance = 12) {
+    if (this.carHornCooldown > 0) return;
+    this.carHornCooldown = 2.4;
+    const att = Math.max(0.08, Math.min(0.48, 1.0 - distance / 46));
+    this._playBuffer('horn_car', att, 0.94 + Math.random() * 0.14, 'sfx');
+  }
+
+  playTrafficWhoosh(distance = 6, relSpeed = 12) {
+    if (this.whooshCooldown > 0) return;
+    this.whooshCooldown = 1.35;
+    const att = Math.max(0.06, Math.min(0.38, (1.0 - distance / 18) * (relSpeed / 14)));
+    this._playBuffer('traffic_whoosh', att, 0.88 + Math.min(0.35, relSpeed * 0.015), 'sfx');
   }
 
   playGunshot() {
-    this._playBuffer('gunshot', 0.65, 0.96 + Math.random() * 0.08, 'sfx');
+    this._playBuffer('gunshot', 0.72, 0.97 + Math.random() * 0.06, 'sfx');
   }
 
   playCrash(impactSpeed) {
-    const vol = Math.min(0.65, Math.max(0.16, impactSpeed / 16));
-    this._playBuffer('crash', vol, 0.92 + Math.random() * 0.16, 'sfx');
+    const vol = Math.min(0.70, Math.max(0.18, impactSpeed / 15));
+    this._playBuffer('crash', vol, 0.92 + Math.random() * 0.15, 'sfx');
   }
 
-  playDoorToggle(opening) {
-    if (!this.unlocked || !this.ctx) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(opening ? 260 : 340, now);
-    osc.frequency.exponentialRampToValueAtTime(opening ? 410 : 180, now + 0.22);
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.08, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    osc.connect(g);
-    g.connect(this.sfxGain);
-    osc.start(now);
-    osc.stop(now + 0.25);
+  playDoorToggle() {
+    if (this._playBuffer('door_bell', 0.42, 0.98 + Math.random() * 0.04, 'sfx')) return;
   }
 
   playPickup(type = 'pizza') {
-    if (!this.unlocked || !this.ctx) return;
-    const now = this.ctx.currentTime;
-    const notes = type === 'cash' ? [523, 659, 784] : [330, 440];
-    notes.forEach((f, idx) => {
-      const osc = this.ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.value = f;
-      const g = this.ctx.createGain();
-      const t = now + idx * 0.065;
-      g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(0.12, t + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
-      osc.connect(g);
-      g.connect(this.sfxGain);
-      osc.start(t);
-      osc.stop(t + 0.17);
-    });
+    if (type === 'cash') {
+      if (this._playBuffer('cash_pickup', 0.50, 1.0, 'sfx')) return;
+    } else {
+      if (this._playBuffer('pizza_handle', 0.48, 0.96 + Math.random() * 0.08, 'sfx')) return;
+    }
   }
 
   playDialogueCue(mood = 'neutral') {
@@ -327,7 +344,7 @@ export class AudioManager {
       osc.frequency.setValueAtTime(base + i * (mood === 'angry' ? -22 : 34), t);
       const g = this.ctx.createGain();
       g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(0.065, t + 0.015);
+      g.gain.linearRampToValueAtTime(0.06, t + 0.015);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
       osc.connect(g);
       g.connect(this.sfxGain);
@@ -360,7 +377,7 @@ export class AudioManager {
   }
 
   playHorrorScreech(isJumpscare = false) {
-    this._playBuffer('horror_screech', isJumpscare ? 0.78 : 0.42, isJumpscare ? 1.05 : 0.9, 'horror');
+    this._playBuffer('horror_screech', isJumpscare ? 0.80 : 0.44, isJumpscare ? 1.04 : 0.9, 'horror');
   }
 
   updateHorrorAudio(dt, active, distance) {
@@ -375,32 +392,29 @@ export class AudioManager {
 
     const proximity = Math.max(0, Math.min(1, 1 - distance / 68));
     if (this.horrorDroneGain) {
-      this.horrorDroneGain.gain.setTargetAtTime(0.18 + proximity * 0.36, now, 0.12);
+      this.horrorDroneGain.gain.setTargetAtTime(0.20 + proximity * 0.38, now, 0.12);
     }
     if (this.staticGain) {
-      this.staticGain.gain.setTargetAtTime(proximity > 0.35 ? (proximity - 0.35) * 0.16 : 0.0001, now, 0.1);
+      this.staticGain.gain.setTargetAtTime(proximity > 0.35 ? (proximity - 0.35) * 0.15 : 0.0001, now, 0.1);
     }
 
-    // Rising visceral heartbeat
     const beatInterval = Math.max(0.34, 1.05 - proximity * 0.7);
     this.heartbeatTimer -= dt;
     if (this.heartbeatTimer <= 0 && proximity > 0.12) {
       this.heartbeatTimer = beatInterval;
-      this._playBuffer('heartbeat', 0.18 + proximity * 0.48, 1.0 + proximity * 0.15, 'horror');
+      this._playBuffer('heartbeat', 0.20 + proximity * 0.50, 1.0 + proximity * 0.15, 'horror');
     }
 
-    // Guttural growl + whisper bursts
     this.growlTimer -= dt;
     if (this.growlTimer <= 0) {
       this.growlTimer = 2.8 + Math.random() * 2.8 - proximity * 1.1;
-      this._playBuffer('horror_growl', 0.20 + proximity * 0.48, 0.88 + Math.random() * 0.24, 'horror');
+      this._playBuffer('horror_growl', 0.22 + proximity * 0.48, 0.88 + Math.random() * 0.24, 'horror');
     }
 
-    // Heavy stalking footsteps
     this.stalkerStepTimer -= dt;
     if (this.stalkerStepTimer <= 0 && proximity > 0.25) {
       this.stalkerStepTimer = Math.max(0.28, 0.56 - proximity * 0.22);
-      this._playBuffer('footstep_0', proximity * 0.36, 0.48, 'horror');
+      this._playBuffer('footstep_0', proximity * 0.38, 0.46, 'horror');
     }
   }
 }

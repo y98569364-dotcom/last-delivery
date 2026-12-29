@@ -1,4 +1,4 @@
-# LAST DELIVERY — Version 2.0 (Sunset Realism & Mobile Performance Overhaul)
+# LAST DELIVERY — Version 3.0 — Living City, Turning Traffic & Studio Audio (Sunset Realism & Mobile Performance Overhaul)
 
 Offline-ready 3D open-world pizza delivery and survival-horror mobile game built with **Three.js + Vite + Capacitor (Android)**.
 

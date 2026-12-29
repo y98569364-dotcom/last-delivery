@@ -8,10 +8,12 @@ const _upAxis = new THREE.Vector3(0, 1, 0);
 const _camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
 /**
- * V2 Realistic 2-Wheel Scooter Physics:
+ * V3 Realistic 2-Wheel Scooter Physics & Dynamic Riding Feel:
  * - Zero per-frame heap allocations
  * - Tight sub-stepped swept collision (maxSubStep <= 0.24m)
- * - Dedicated solid parked-scooter OBB collider (active when player is on foot so player NEVER walks through scooter!)
+ * - Solid parked-scooter OBB collider when player is on foot
+ * - Dynamic speed-based camera FOV widening (68 -> 78 deg), road-surface micro-bounce,
+ *   and unobstructed first-person dashboard speedometer framing!
  */
 export class ScooterPhysics {
   constructor(scooterModel, textures, spawnPos, audio) {
@@ -26,8 +28,8 @@ export class ScooterPhysics {
 
     this.mass = 185;
     this.wheelbase = 1.38;
-    this.maxForwardSpeed = 18.9; // ~68 km/h
-    this.maxReverseSpeed = -2.5; // ~9 km/h
+    this.maxForwardSpeed = 19.2; // ~69 km/h
+    this.maxReverseSpeed = -2.5;
     this.maxSteerRad = THREE.MathUtils.degToRad(32);
 
     this.steerAngle = 0;
@@ -40,9 +42,11 @@ export class ScooterPhysics {
     this.reverseHoldTimer = 0;
     this.speedoTimer = 0;
     this.shakeIntensity = 0;
+    this.roadBouncePhase = 0;
+    this.currentFov = 68;
 
     this.riderLookYaw = 0;
-    this.riderLookPitch = -0.06;
+    this.riderLookPitch = -0.07;
 
     // Solid on-foot physical bounding collider for the parked scooter
     this.onFootCollider = makeOBB(this.pos.x, this.pos.z, 0.48, 1.08, this.yaw, 'parked_scooter', true);
@@ -63,7 +67,8 @@ export class ScooterPhysics {
     this.reverseHoldTimer = 0;
     this.shakeIntensity = 0;
     this.riderLookYaw = 0;
-    this.riderLookPitch = -0.06;
+    this.riderLookPitch = -0.07;
+    this.currentFov = 68;
     this.onFootCollider.active = true;
     this.syncModel();
   }
@@ -77,7 +82,6 @@ export class ScooterPhysics {
   }
 
   update(dt, input, isRiding, colliders, onCrash) {
-    // Solid parked scooter collider active ONLY when player is on foot
     this.onFootCollider.active = !isRiding;
 
     const accelIn = isRiding ? input.throttle : 0;
@@ -100,7 +104,7 @@ export class ScooterPhysics {
         isBraking = true;
       } else {
         const torqueCurve = Math.max(0.18, 1.0 - Math.pow(speedNorm, 1.35));
-        accel = 10.6 * torqueCurve * accelIn;
+        accel = 10.8 * torqueCurve * accelIn;
       }
     } else if (brakeIn > 0.02) {
       if (this.speed > 0.25) {
@@ -120,7 +124,7 @@ export class ScooterPhysics {
       this.reverseHoldTimer = 0;
     }
 
-    const rollingDrag = this.speed !== 0 ? -Math.sign(this.speed) * (isRiding ? 1.15 : 4.5) : 0;
+    const rollingDrag = this.speed !== 0 ? -Math.sign(this.speed) * (isRiding ? 1.12 : 4.5) : 0;
     const airDrag = -0.018 * this.speed * Math.abs(this.speed);
 
     this.speed += (accel + rollingDrag + airDrag) * dt;
@@ -136,12 +140,11 @@ export class ScooterPhysics {
     const fz = -Math.cos(this.yaw);
     this.vel.set(fx * this.speed, 0, fz * this.speed);
 
-    // Swept collision (strictly <= 0.24m sub-steps, zero GC)
     const col = moveWithSweptCollision(this.pos, this.vel, this.vel.x * dt, this.vel.z * dt, 0.72, colliders, 0.16);
     if (col.collided) {
       this.speed = this.vel.x * fx + this.vel.z * fz;
       if (col.maxImpact > 2.2) {
-        this.shakeIntensity = Math.min(0.18, col.maxImpact * 0.015);
+        this.shakeIntensity = Math.min(0.20, col.maxImpact * 0.016);
         this.suspVel -= Math.min(2.4, col.maxImpact * 0.2);
         if (this.audio) this.audio.playCrash(col.maxImpact);
         if (onCrash) onCrash(col.maxImpact, col.hitTag);
@@ -156,8 +159,12 @@ export class ScooterPhysics {
     this.wasOnRoad = onRoadNow;
     this.pos.y = THREE.MathUtils.lerp(this.pos.y, targetGroundY, Math.min(1, dt * 16));
 
+    // Gentle road-surface suspension ripple at speed
+    this.roadBouncePhase += Math.abs(this.speed) * dt * 2.1;
+    const roadRipple = Math.abs(this.speed) > 2.5 ? Math.sin(this.roadBouncePhase) * 0.008 * speedNorm : 0;
+
     this.suspVel += (-46 * this.suspY - 9.5 * this.suspVel) * dt;
-    this.suspY = THREE.MathUtils.clamp(this.suspY + this.suspVel * dt, -0.09, 0.09);
+    this.suspY = THREE.MathUtils.clamp(this.suspY + this.suspVel * dt + roadRipple, -0.09, 0.09);
 
     const maxLean = THREE.MathUtils.degToRad(20);
     const targetLean = THREE.MathUtils.clamp(this.speed * this.steerAngle * 0.085, -maxLean, maxLean);
@@ -174,11 +181,11 @@ export class ScooterPhysics {
     this.model.tailMat.emissiveIntensity = isBraking ? 2.8 : 0.9;
 
     if (this.audio) {
-      this.audio.updateScooterAudio(isRiding, Math.abs(this.speed), accelIn, isBraking);
+      this.audio.updateScooterAudio(isRiding, Math.abs(this.speed), accelIn, isBraking, dt);
     }
 
     this.speedoTimer += dt;
-    if (this.speedoTimer >= 0.08) {
+    if (this.speedoTimer >= 0.07) {
       this.speedoTimer = 0;
       this.textures.speedo.update(this.getSpeedKmh(), isReversing || this.speed < -0.1, isBraking);
     }
@@ -210,11 +217,21 @@ export class ScooterPhysics {
     const shakeX = (Math.random() - 0.5) * this.shakeIntensity;
     const shakeY = (Math.random() - 0.5) * this.shakeIntensity;
 
-    _localEye.set(-Math.sin(this.leanAngle) * 0.52 + shakeX, 1.46 + this.suspY * 0.85 + shakeY, 0.16);
+    // Raised & centered slightly for 100% crisp, unobstructed view of the digital speedometer & road ahead
+    _localEye.set(-Math.sin(this.leanAngle) * 0.50 + shakeX, 1.50 + this.suspY * 0.85 + shakeY, 0.18);
     _localEye.applyAxisAngle(_upAxis, this.yaw);
     camera.position.set(this.pos.x + _localEye.x, this.pos.y + _localEye.y, this.pos.z + _localEye.z);
 
     _camEuler.set(this.riderLookPitch + this.pitchAngle * 0.45, this.yaw + this.riderLookYaw, this.leanAngle * 0.35, 'YXZ');
     camera.quaternion.setFromEuler(_camEuler);
+
+    // Smooth speed-based dynamic FOV widening (68 deg -> 78 deg at top speed)
+    const speedRatio = Math.min(1, Math.abs(this.speed) / this.maxForwardSpeed);
+    const targetFov = 68 + speedRatio * 10.0;
+    if (Math.abs(this.currentFov - targetFov) > 0.05) {
+      this.currentFov = THREE.MathUtils.lerp(this.currentFov, targetFov, Math.min(1, dt * 5.0));
+      camera.fov = this.currentFov;
+      camera.updateProjectionMatrix();
+    }
   }
 }
