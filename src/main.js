@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createTextureBank } from './core/textures.js';
+import { loadTextureBank, createSunsetSkyDome } from './core/textures.js';
 import {
   createScooterModel,
   createFirstPersonPizzaHands,
@@ -7,7 +7,7 @@ import {
   createStalkerModel,
   triggerHumanRagdoll,
 } from './core/models.js';
-import { buildCity } from './world/cityBuilder.js';
+import { buildCity, isOnRoad, FOOTPATH_Y } from './world/cityBuilder.js';
 import { TrafficAndCrowd } from './world/trafficAndCrowd.js';
 import { updateKnockbackProps } from './physics/collision.js';
 import { ScooterPhysics } from './physics/scooterPhysics.js';
@@ -18,9 +18,34 @@ import { DistrictCutscene } from './game/cutscene.js';
 import { AudioManager } from './audio/audioManager.js';
 import { HudController } from './ui/hud.js';
 
+// Pre-allocated scratch objects (zero per-frame GC allocations)
+const _inputScratch = { moveX: 0, moveY: 0, steer: 0, throttle: 0, brake: 0, sprint: false };
+const _idleInput = { throttle: 0, brake: 0, steer: 0 };
+const _hudState = {
+  objTitle: '',
+  objSub: '',
+  timer: 90,
+  horrorActive: false,
+  cash: 25,
+  avgRating: 5.0,
+  playerPos: null,
+  cameraYaw: 0,
+  waypoint: null,
+  pizzaShopPos: null,
+  policePos: null,
+  stalkerPos: null,
+  stalkerDist: 999,
+  isRiding: false,
+  stamina: 1.0,
+};
+const _hitTarget = new THREE.Vector3();
+const _hitToTarget = new THREE.Vector3();
+const _hitClosest = new THREE.Vector3();
+
 class LastDeliveryGame {
   constructor() {
     this.canvas = document.getElementById('game-canvas');
+    this.ready = false;
     this.started = false;
     this.paused = true;
     this.gameOver = false;
@@ -29,103 +54,113 @@ class LastDeliveryGame {
     this.lastTime = performance.now();
 
     this._initRendererAndScene();
-    this._initSystems();
+    this._initHudAndAudio();
     this._bindResize();
-    this._loop(performance.now());
+    this._bootAsync();
   }
 
   _initRendererAndScene() {
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: true,
+      antialias: false, // Disabled MSAA for Mali-G57 MC2 speed; crisp at 1.35x-1.4x pixelRatio
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    // Capped resolution for OPPO A79 5G smooth FPS (<= 1.4 default)
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.35));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.scene = new THREE.Scene();
-    this.normalSky = new THREE.Color(0x526b86);
-    this.horrorSky = new THREE.Color(0x14080e);
-    this.scene.background = this.normalSky.clone();
-    this.scene.fog = new THREE.FogExp2(this.normalSky.getHex(), 0.0046);
+    this.sunsetFogColor = new THREE.Color(0xc46b45); // Warm Golden-Hour Sunset haze
+    this.horrorFogColor = new THREE.Color(0x16070c);
+    this.scene.fog = new THREE.FogExp2(this.sunsetFogColor.getHex(), 0.0042);
 
-    this.camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.08, 340);
+    // camera.near = 0.12 prevents wall/counter/fairing clipping!
+    this.camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.12, 310);
     this.scene.add(this.camera);
 
-    // Procedural PBR Textures + PMREM Environment Maps
-    this.textures = createTextureBank(this.renderer);
-    this.normalEnvRT = this.textures.createEnvironment(0);
-    this.horrorEnvRT = this.textures.createEnvironment(1);
-    this.scene.environment = this.normalEnvRT.texture;
-
-    // Grounded golden-dusk lighting rig
-    this.hemiLight = new THREE.HemisphereLight(0xa8c2dc, 0x453d36, 0.95);
+    // ONLY 1 HemisphereLight + 1 Sunset DirectionalLight across entire world!
+    this.hemiLight = new THREE.HemisphereLight(0xffb878, 0x3b2c42, 0.95);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xffdcb8, 2.1);
-    this.sunLight.position.set(85, 115, 65);
+    // Low-angle Golden-Hour Sunset Sun casting dramatic long shadows (tight +-32m shadow frustum!)
+    this.sunLight = new THREE.DirectionalLight(0xffb56b, 2.4);
+    this.sunLight.position.set(-75, 42, -55);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
-    this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 260;
-    const d = 95;
+    this.sunLight.shadow.camera.near = 8;
+    this.sunLight.shadow.camera.far = 165;
+    const d = 32; // Tight +-32m player-following frustum for sharp mobile shadows
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0006;
+    this.sunLight.shadow.bias = -0.0005;
     this.scene.add(this.sunLight);
   }
 
-  _initSystems() {
+  _initHudAndAudio() {
     this.audio = new AudioManager();
 
-    // Build 2-district open city with landmarks, hinged Pizza Shop door, and strict curb poles
-    this.city = buildCity(this.scene, this.textures);
-    this.dynamicColliders = [];
-    this.allColliders = [...this.city.colliders];
-
-    // HUD & Input
     this.hud = new HudController({
       onStartGame: () => {
+        if (!this.ready) return;
         this.audio.unlock();
         this.started = true;
         this.paused = false;
       },
       onLookDelta: (dx, dy) => {
-        if (this.paused || this.gameOver || this.cutscene.active) return;
+        if (!this.ready || this.paused || this.gameOver || this.cutscene.active) return;
         this.player.applyLookDelta(dx, dy, this.isRiding, this.scooter);
       },
       onInteract: () => this._handleInteract(),
       onMountToggle: () => this._handleMountToggle(),
       onHorn: () => {
-        if (this.isRiding && !this.paused) this.audio.playHorn();
+        if (this.ready && this.isRiding && !this.paused) this.audio.playHorn();
       },
       onPistolToggle: () => {
-        if (this.isRiding || this.paused || this.gameOver) return;
+        if (!this.ready || this.isRiding || this.paused || this.gameOver) return;
         this.player.togglePistol();
       },
       onFire: () => this._handleFire(),
       onToggleSettings: (forceState) => {
-        if (!this.started || this.gameOver) return;
+        if (!this.ready || !this.started || this.gameOver) return;
         this.paused = typeof forceState === 'boolean' ? forceState : !this.paused;
         this.hud.setSettingsVisible(this.paused);
       },
       onRestart: () => this._restartGame(),
-      onSkipCutscene: () => this.cutscene.skip(),
-      onSensitivityChange: (v) => this.player.setLookSensitivity(v),
+      onSkipCutscene: () => this.cutscene && this.cutscene.skip(),
+      onSensitivityChange: (v) => this.player && this.player.setLookSensitivity(v),
       onVolumeChange: (ch, v) => this.audio.setVolume(ch, v),
       onQualityChange: (mode) => this._setGraphicsQuality(mode),
       onTriggerHorrorTest: () => {
-        if (this.started && !this.gameOver) {
+        if (this.ready && this.started && !this.gameOver) {
           this.horror.startHunt(this._getActivePos(), this._getActiveYaw());
         }
       },
     });
+  }
+
+  async _bootAsync() {
+    // Load all 53 pre-baked PBR textures & build Sunset PMREM reflections ONCE during loading bar
+    this.textures = await loadTextureBank(this.renderer, (p) => {
+      this.hud.setLoadingProgress(p * 0.88);
+    });
+
+    if (this.textures.sunsetEnvRT) {
+      this.scene.environment = this.textures.sunsetEnvRT.texture;
+    }
+
+    // Permanent Golden-Hour Sunset GLSL Sky Dome
+    this.skyDome = createSunsetSkyDome(this.textures);
+    this.scene.add(this.skyDome.mesh);
+
+    // Build merged & instanced 2-district city
+    this.city = buildCity(this.scene, this.textures);
+    this.dynamicColliders = [];
 
     const onSubtitle = (speaker, text, mood) => {
       this.hud.showSubtitle(speaker, text);
@@ -133,7 +168,7 @@ class LastDeliveryGame {
     };
     const onAlert = (text, variant, dur) => this.hud.showAlert(text, variant, dur);
 
-    // Scooter + First-Person Player Controller
+    // Scooter + Solid On-Foot Parked Scooter Collider
     this.scooterModel = createScooterModel(this.textures);
     this.scene.add(this.scooterModel.root);
     this.scooter = new ScooterPhysics(this.scooterModel, this.textures, this.city.scooterSpawn, this.audio);
@@ -145,13 +180,16 @@ class LastDeliveryGame {
 
     // Traffic & Reactive Pedestrians
     this.worldAgents = new TrafficAndCrowd(this.scene, this.textures, this.dynamicColliders, onSubtitle);
-    this.allColliders = [...this.city.colliders, ...this.dynamicColliders];
+
+    // Scooter rides against city + traffic cars; Player on foot ALSO collides against parked scooter!
+    this.vehicleColliders = [...this.city.colliders, ...this.dynamicColliders];
+    this.playerColliders = [...this.city.colliders, ...this.dynamicColliders, this.scooter.onFootCollider];
 
     // Delivery System
     this.delivery = new DeliverySystem(this.scene, this.textures, this.city, this.audio, onSubtitle, onAlert);
 
     // Supernatural Horror Hunt
-    this.stalkerModel = createStalkerModel();
+    this.stalkerModel = createStalkerModel(this.textures);
     this.scene.add(this.stalkerModel.root);
     this.horror = new HorrorSystem(
       this.scene,
@@ -160,41 +198,52 @@ class LastDeliveryGame {
       {
         sun: this.sunLight,
         hemi: this.hemiLight,
-        normalSky: this.normalSky,
-        horrorSky: this.horrorSky,
-        normalEnv: this.normalEnvRT.texture,
-        horrorEnv: this.horrorEnvRT.texture,
+        skyDome: this.skyDome,
+        sunsetFog: this.sunsetFogColor,
+        horrorFog: this.horrorFogColor,
+        sunsetEnv: this.textures.sunsetEnvRT ? this.textures.sunsetEnvRT.texture : null,
+        horrorEnv: this.textures.horrorEnvRT ? this.textures.horrorEnvRT.texture : null,
       },
       this.audio,
       onAlert,
+      () => this.delivery.startNewOrder(true),
       () => {
-        // Survived hunt inside Marco's Pizza Shop -> reset for next order
-        this.delivery.startNewOrder(true);
-      },
-      () => {
-        // Caught by stalker -> Game Over
         this.gameOver = true;
         this.paused = true;
         this.hud.showGameOver(this.delivery.completedDeliveries, this.delivery.cash);
       }
     );
 
-    // District Transition Cutscenes
     this.cutscene = new DistrictCutscene(this.audio, this.hud);
+
+    this.ready = true;
+    this.hud.setLoadingProgress(1.0);
+    this.lastTime = performance.now();
+    this._loop(this.lastTime);
   }
 
   _setGraphicsQuality(mode) {
-    if (mode === 'balanced') {
+    const dpr = window.devicePixelRatio || 1;
+    if (mode === 'low') {
       this.renderer.setPixelRatio(1.0);
       this.renderer.shadowMap.enabled = false;
-    } else {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+      this.camera.far = 220;
+    } else if (mode === 'high') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
       this.renderer.shadowMap.enabled = true;
+      this.camera.far = 330;
+    } else {
+      // Balanced (OPPO A79 5G default)
+      this.renderer.setPixelRatio(Math.min(dpr, 1.35));
+      this.renderer.shadowMap.enabled = true;
+      this.camera.far = 290;
     }
+    this.camera.updateProjectionMatrix();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
   }
 
   _restartGame() {
+    if (!this.ready) return;
     this.gameOver = false;
     this.paused = false;
     this.isRiding = false;
@@ -222,55 +271,36 @@ class LastDeliveryGame {
     const p = this.player.pos;
     const shop = this.city.pizzaShop;
 
-    // 1. Hinged Pizza Shop Glass Door
-    const dDoor = Math.hypot(p.x - shop.doorPos.x, p.z - shop.doorPos.z);
-    if (dDoor < 2.8) {
+    if (Math.hypot(p.x - shop.doorPos.x, p.z - shop.doorPos.z) < 2.8) {
       return { id: 'door', label: shop.doorOpen ? 'CLOSE DOOR' : 'OPEN DOOR' };
     }
-
-    // 2. Pizza Shop Counter (Pick up order OR start next order on return)
-    const dCounter = Math.hypot(p.x - shop.counterPos.x, p.z - shop.counterPos.z);
-    if (dCounter < 2.8) {
-      if (this.delivery.phase === 'PICKUP_READY') {
-        return { id: 'pickup_pizza', label: 'PICK UP PIZZA' };
-      }
-      if (this.delivery.phase === 'RETURN_TO_SHOP') {
-        return { id: 'next_order', label: 'TALK TO MARCO' };
-      }
+    if (Math.hypot(p.x - shop.counterPos.x, p.z - shop.counterPos.z) < 2.8) {
+      if (this.delivery.phase === 'PICKUP_READY') return { id: 'pickup_pizza', label: 'PICK UP PIZZA' };
+      if (this.delivery.phase === 'RETURN_TO_SHOP') return { id: 'next_order', label: 'TALK TO MARCO' };
     }
-
-    // 3. Scooter Rear Delivery Rack (Load or Take Pizza)
-    const dScooter = Math.hypot(p.x - this.scooter.pos.x, p.z - this.scooter.pos.z);
-    if (dScooter < 3.0) {
-      if (this.player.carryingPizza) {
-        return { id: 'load_scooter', label: 'PLACE PIZZA ON RACK' };
-      }
+    if (Math.hypot(p.x - this.scooter.pos.x, p.z - this.scooter.pos.z) < 3.1) {
+      if (this.player.carryingPizza) return { id: 'load_scooter', label: 'PLACE PIZZA ON RACK' };
       if (this.delivery.pizzaOnScooter && this.delivery.phase === 'DELIVERING') {
         return { id: 'take_scooter', label: 'TAKE PIZZA FROM RACK' };
       }
     }
-
-    // 4. Dropped Cash Bundle
     if (this.delivery.cashDrop) {
       const cp = this.delivery.cashDrop.mesh.position;
       if (Math.hypot(p.x - cp.x, p.z - cp.z) < 2.6) {
         return { id: 'pickup_cash', label: 'PICK UP CASH ($28)' };
       }
     }
-
-    // 5. Customer Handoff
     if (this.delivery.customerNpc && !this.delivery.customerNpc.ragdoll) {
       const cp = this.delivery.customerNpc.root.position;
       if (Math.hypot(p.x - cp.x, p.z - cp.z) < 3.1 && this.delivery.phase === 'DELIVERING' && this.player.carryingPizza) {
         return { id: 'handoff', label: 'DELIVER PIZZA' };
       }
     }
-
     return null;
   }
 
   _handleInteract() {
-    if (this.paused || this.gameOver || this.cutscene.active) return;
+    if (!this.ready || this.paused || this.gameOver || this.cutscene.active) return;
     const act = this._getCurrentContextAction();
     if (!act) return;
 
@@ -295,32 +325,25 @@ class LastDeliveryGame {
   }
 
   _handleMountToggle() {
-    if (this.paused || this.gameOver || this.cutscene.active) return;
+    if (!this.ready || this.paused || this.gameOver || this.cutscene.active) return;
 
     if (this.isRiding) {
-      // Dismount safely beside the scooter (left side)
       this.isRiding = false;
-      const sideX = Math.cos(this.scooter.yaw) * -1.25;
-      const sideZ = -Math.sin(this.scooter.yaw) * -1.25;
+      const sideX = Math.cos(this.scooter.yaw) * -1.30;
+      const sideZ = -Math.sin(this.scooter.yaw) * -1.30;
       this.player.pos.set(this.scooter.pos.x + sideX, this.scooter.pos.y, this.scooter.pos.z + sideZ);
       this.player.yaw = this.scooter.yaw;
       this.player.pitch = 0;
       this.audio.updateScooterAudio(false, 0, 0, false);
 
-      // Convenience: if dismounting right near customer with pizza on rack, auto-grab pizza into hands!
       if (this.delivery.pizzaOnScooter && this.delivery.activeSpot) {
         const dCust = Math.hypot(this.player.pos.x - this.delivery.activeSpot.x, this.player.pos.z - this.delivery.activeSpot.z);
-        if (dCust < 18) {
-          this.delivery.takeFromScooter(this.player, this.scooter);
-        }
+        if (dCust < 18) this.delivery.takeFromScooter(this.player, this.scooter);
       }
     } else {
       const dist = Math.hypot(this.player.pos.x - this.scooter.pos.x, this.player.pos.z - this.scooter.pos.z);
       if (dist < 3.2) {
-        // If carrying pizza when mounting, neatly stow it onto rear delivery box rack!
-        if (this.player.carryingPizza) {
-          this.delivery.loadOntoScooter(this.player, this.scooter);
-        }
+        if (this.player.carryingPizza) this.delivery.loadOntoScooter(this.player, this.scooter);
         this.player.pistolEquipped = false;
         this.player.pistolView.group.visible = false;
         this.isRiding = true;
@@ -331,39 +354,39 @@ class LastDeliveryGame {
   }
 
   _handleFire() {
-    if (this.isRiding || this.paused || this.gameOver || this.cutscene.active) return;
+    if (!this.ready || this.isRiding || this.paused || this.gameOver || this.cutscene.active) return;
     this.player.firePistol((origin, dir) => {
-      // Check hit against customer NPC first
       let hitAny = false;
       const checkHumanHit = (human) => {
         if (!human || human.ragdoll) return false;
-        const target = human.root.position.clone().add(new THREE.Vector3(0, 1.15, 0));
-        const toTarget = target.sub(origin);
-        const proj = toTarget.dot(dir);
+        _hitTarget.copy(human.root.position);
+        _hitTarget.y += 1.15;
+        _hitToTarget.subVectors(_hitTarget, origin);
+        const proj = _hitToTarget.dot(dir);
         if (proj < 0.5 || proj > 48) return false;
-        const closest = origin.clone().addScaledVector(dir, proj);
-        const perpDist = closest.distanceTo(human.root.position.clone().add(new THREE.Vector3(0, 1.15, 0)));
-        return perpDist < 0.72;
+        _hitClosest.copy(origin).addScaledVector(dir, proj);
+        return _hitClosest.distanceTo(_hitTarget) < 0.72;
       };
 
       if (this.delivery.customerNpc && checkHumanHit(this.delivery.customerNpc)) {
-        this.delivery.handleCustomerShot(dir);
+        this.delivery.handleCustomerShot(dir, this.city.colliders);
         hitAny = true;
       }
 
       if (!hitAny) {
-        for (const ped of this.worldAgents.pedestrians) {
+        for (let i = 0; i < this.worldAgents.pedestrians.length; i++) {
+          const ped = this.worldAgents.pedestrians[i];
           if (checkHumanHit(ped.human)) {
-            triggerHumanRagdoll(ped.human, dir, 6.8);
+            const pp = ped.human.root.position;
+            const gY = isOnRoad(pp.x, pp.z, 0.0) ? 0.0 : FOOTPATH_Y;
+            triggerHumanRagdoll(ped.human, dir, 5.2, gY);
             break;
           }
         }
       }
 
-      // Nearby pedestrians gasp & flee
       this.worldAgents.alertGunshot(this.player.pos, 38);
 
-      // Firing near Police Station triggers brief Police Warning
       const distPolice = Math.hypot(
         this.player.pos.x - this.city.policeStationPos.x,
         this.player.pos.z - this.city.policeStationPos.z
@@ -382,42 +405,37 @@ class LastDeliveryGame {
     });
   }
 
-  _getObjectiveText() {
+  _fillObjectiveText(out) {
     if (this.horror.active) {
-      return {
-        title: 'ESCAPE TO MARCO\'S PIZZA SHOP',
-        sub: 'Reach the lit Safe Zone interior before it catches you!',
-      };
+      out.objTitle = "ESCAPE TO MARCO'S PIZZA SHOP";
+      out.objSub = 'Reach the lit Safe Zone interior before it catches you!';
+      return;
     }
     const spot = this.delivery.activeSpot;
     switch (this.delivery.phase) {
       case 'PICKUP_READY':
-        return {
-          title: "ENTER MARCO'S PIZZA SHOP",
-          sub: `Order #${this.delivery.orderNumber} ready at counter -> ${spot.name}`,
-        };
+        out.objTitle = "ENTER MARCO'S PIZZA SHOP";
+        out.objSub = `Order #${this.delivery.orderNumber} ready at counter -> ${spot.name}`;
+        break;
       case 'LOAD_SCOOTER':
-        return {
-          title: 'LOAD PIZZA ONTO SCOOTER',
-          sub: 'Walk outside to your parked scooter and place pizza on the rear rack',
-        };
+        out.objTitle = 'LOAD PIZZA ONTO SCOOTER';
+        out.objSub = 'Walk outside to your parked scooter and place pizza on the rear rack';
+        break;
       case 'DELIVERING':
-        return {
-          title: `DELIVER TO ${spot.name.toUpperCase()}`,
-          sub: `${spot.district} — Ride carefully and beat the timer`,
-        };
+        out.objTitle = `DELIVER TO ${spot.name.toUpperCase()}`;
+        out.objSub = `${spot.district} — Beat the timer before sunset turns dark`;
+        break;
       case 'NON_PAYER_CONFRONT':
-        return {
-          title: 'CUSTOMER REFUSED TO PAY',
-          sub: 'Walk away or equip your pistol to recover the cash',
-        };
+        out.objTitle = 'CUSTOMER REFUSED TO PAY';
+        out.objSub = 'Walk away or equip your pistol to recover the cash';
+        break;
       case 'RETURN_TO_SHOP':
-        return {
-          title: "RETURN TO MARCO'S PIZZA SHOP",
-          sub: 'Talk to Marco at the counter for your next delivery',
-        };
+        out.objTitle = "RETURN TO MARCO'S PIZZA SHOP";
+        out.objSub = 'Talk to Marco at the counter for your next delivery';
+        break;
       default:
-        return { title: 'LAST DELIVERY', sub: '' };
+        out.objTitle = 'LAST DELIVERY';
+        out.objSub = '';
     }
   }
 
@@ -426,76 +444,75 @@ class LastDeliveryGame {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
 
+    if (!this.ready) return;
+
     if (!this.paused && !this.gameOver) {
       this.elapsed += dt;
-      const input = this.hud.getCombinedInput();
+      const input = this.hud.getCombinedInput(_inputScratch);
 
-      // Smoothly animate hinged Pizza Shop glass door
+      // Animate hinged Pizza Shop glass door
       const shop = this.city.pizzaShop;
       const targetDoorAngle = shop.doorOpen ? -Math.PI * 0.52 : 0;
       shop.doorAngle = THREE.MathUtils.lerp(shop.doorAngle, targetDoorAngle, Math.min(1, dt * 8));
       shop.doorPivot.rotation.y = shop.doorAngle;
 
-      // District Transition Cutscene check
       const activePos = this._getActivePos();
       this.cutscene.checkCrossing(activePos, dt);
       const inCutscene = this.cutscene.update(dt, this.camera);
 
-      // Update vehicle / player physics (paused safely during district cutscene)
       if (!inCutscene) {
         if (this.isRiding) {
-          this.scooter.update(dt, input, true, this.allColliders, (impact) => {
+          this.scooter.update(dt, input, true, this.vehicleColliders, (impact) => {
             this.delivery.recordCollision(impact);
           });
           this.scooter.applyRiderCamera(this.camera, dt);
           this.player.pos.copy(this.scooter.pos);
           this.player.yaw = this.scooter.yaw;
         } else {
-          this.scooter.update(dt, { throttle: 0, brake: 0, steer: 0 }, false, this.allColliders);
-          this.player.update(dt, { x: input.moveX, y: input.moveY }, input.sprint, this.allColliders);
+          this.scooter.update(dt, _idleInput, false, this.vehicleColliders);
+          this.player.update(dt, input.moveX, input.moveY, input.sprint, this.playerColliders);
         }
 
-        // Knockback small props (cones, boxes, trash bins)
         updateKnockbackProps(
           this.city.knockbackProps,
           dt,
           this._getActivePos(),
           this.isRiding ? this.scooter.vel : this.player.vel,
-          this.isRiding ? 0.78 : 0.48,
+          this.isRiding ? 0.78 : 0.44,
           (spd) => this.audio.playCrash(spd)
         );
       }
 
-      // Keep directional shadow frustum centered near player for crisp mobile shadows
       const pPos = this._getActivePos();
-      this.sunLight.position.set(pPos.x + 60, 110, pPos.z + 50);
+
+      // Keep Sunset Sky Dome & tight +-32m Shadow Frustum centered smoothly on player
+      this.skyDome.mesh.position.copy(this.camera.position);
+      this.sunLight.position.set(pPos.x - 68, 40, pPos.z - 52);
       this.sunLight.target.position.set(pPos.x, 0, pPos.z);
       this.sunLight.target.updateMatrixWorld();
 
-      // Traffic & Interactive Pedestrians
       this.worldAgents.update(
         dt,
         pPos,
         this.scooter.pos,
         Math.abs(this.scooter.speed),
         this.city.parkedVehicles,
-        this.elapsed
+        this.elapsed,
+        this.city.colliders
       );
 
-      // Delivery System
       this.delivery.update(
         dt,
         inCutscene,
         this.horror.active,
         this.scooter.pos,
         pPos,
+        this.city.colliders,
         () => this.horror.startHunt(pPos, this._getActiveYaw())
       );
 
-      // Supernatural Horror Hunt
       this.horror.update(dt, this.elapsed, inCutscene, pPos, this.isRiding, this.camera);
 
-      // Contextual HUD buttons & Crosshair state
       const ctxAct = this._getCurrentContextAction();
       const distScooter = Math.hypot(this.player.pos.x - this.scooter.pos.x, this.player.pos.z - this.scooter.pos.z);
       let crosshairState = 'default';
@@ -503,36 +520,28 @@ class LastDeliveryGame {
       else if (this.player.pistolEquipped && !this.isRiding) crosshairState = 'target';
 
       this.hud.setRidingMode(this.isRiding, this.player.pistolEquipped);
-      this.hud.setContextButtons({
-        interactText: ctxAct ? ctxAct.label : null,
-        showMount: this.isRiding || distScooter < 3.2,
-        crosshairState,
-      });
+      this.hud.setContextButtons(ctxAct ? ctxAct.label : null, this.isRiding || distScooter < 3.2, crosshairState);
 
-      const obj = this._getObjectiveText();
-      const avgRating = this.delivery.totalRatings.length > 0
-        ? this.delivery.totalRatings.reduce((a, b) => a + b, 0) / this.delivery.totalRatings.length
-        : 5.0;
+      this._fillObjectiveText(_hudState);
+      let sumR = 0;
+      for (let i = 0; i < this.delivery.totalRatings.length; i++) sumR += this.delivery.totalRatings[i];
+      _hudState.avgRating = this.delivery.totalRatings.length > 0 ? sumR / this.delivery.totalRatings.length : 5.0;
+      _hudState.timer = this.delivery.timer;
+      _hudState.horrorActive = this.horror.active;
+      _hudState.cash = this.delivery.cash;
+      _hudState.playerPos = pPos;
+      _hudState.cameraYaw = this._getActiveYaw();
+      _hudState.waypoint = this.horror.active
+        ? this.city.pizzaShop.doorPos
+        : this.delivery.getActiveWaypoint(this.scooter.pos);
+      _hudState.pizzaShopPos = this.city.pizzaShop.center;
+      _hudState.policePos = this.city.policeStationPos;
+      _hudState.stalkerPos = this.horror.active ? this.horror.stalkerPos : null;
+      _hudState.stalkerDist = this.horror.getDistanceTo(pPos);
+      _hudState.isRiding = this.isRiding;
+      _hudState.stamina = this.player.stamina;
 
-      this.hud.update(dt, {
-        objTitle: obj.title,
-        objSub: obj.sub,
-        timer: this.delivery.timer,
-        horrorActive: this.horror.active,
-        cash: this.delivery.cash,
-        avgRating,
-        playerPos: pPos,
-        cameraYaw: this._getActiveYaw(),
-        waypoint: this.horror.active
-          ? this.city.pizzaShop.doorPos
-          : this.delivery.getActiveWaypoint(this.scooter.pos),
-        pizzaShopPos: this.city.pizzaShop.center,
-        policePos: this.city.policeStationPos,
-        stalkerPos: this.horror.active ? this.horror.stalkerPos : null,
-        stalkerDist: this.horror.getDistanceTo(pPos),
-        isRiding: this.isRiding,
-        stamina: this.player.stamina,
-      });
+      this.hud.update(dt, _hudState);
     }
 
     this.renderer.render(this.scene, this.camera);

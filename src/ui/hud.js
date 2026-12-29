@@ -18,6 +18,8 @@ const ICONS = {
   chevRight: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="9 18 15 12 9 6"/></svg>`,
 };
 
+const QUALITY_MODES = ['balanced', 'high', 'low'];
+
 export class HudController {
   constructor(callbacks) {
     this.cb = callbacks;
@@ -40,6 +42,7 @@ export class HudController {
     this.lastLookX = 0;
     this.lastLookY = 0;
     this.joyPointerId = null;
+    this.qualityIdx = 0; // balanced default for OPPO A79 5G
 
     this._renderDOM();
     this._bindControls();
@@ -51,13 +54,11 @@ export class HudController {
       <div class="crosshair" id="crosshair"></div>
 
       <div class="hud-safe" id="hud-safe">
-        <!-- Top-Left Minimap -->
         <div class="minimap-wrap">
           <canvas id="minimap-canvas" width="160" height="160"></canvas>
         </div>
         <div class="district-tag" id="district-tag">OLD TOWN</div>
 
-        <!-- Top-Center Objective, Timer, Waypoint & Alerts -->
         <div class="top-center-hud">
           <div class="glass-pill objective-bar">
             <div class="obj-text-group">
@@ -73,7 +74,6 @@ export class HudController {
           <div class="alert-banner" id="alert-banner"></div>
         </div>
 
-        <!-- Top-Right Cash, Rating & Settings -->
         <div class="top-right-hud">
           <div class="glass-pill stats-pill">
             <span class="stat-cash" id="stat-cash">$25</span>
@@ -82,18 +82,15 @@ export class HudController {
           <button class="icon-btn" id="btn-settings" aria-label="Settings">${ICONS.settings}</button>
         </div>
 
-        <!-- Stamina Bar (auto-hides when full) -->
         <div class="stamina-wrap" id="stamina-wrap">
           <div class="stamina-fill" id="stamina-fill"></div>
         </div>
 
-        <!-- Non-overlapping Subtitle Pill -->
         <div class="subtitle-pill" id="subtitle-pill">
           <span class="subtitle-speaker" id="sub-speaker"></span>
           <span id="sub-text"></span>
         </div>
 
-        <!-- Bottom-Left Joystick (Walk 2D OR Scooter Steering-Only 1D) -->
         <div class="left-controls">
           <div class="joystick-base" id="joystick-base">
             <div class="steer-hints" id="steer-hints" style="display:none;">
@@ -103,9 +100,7 @@ export class HudController {
           </div>
         </div>
 
-        <!-- Bottom-Right Action Buttons (Pure SVG, >= 14px gap, zero overlaid text) -->
         <div class="right-controls">
-          <!-- Upper row: contextual Interact (with pill ABOVE), Mount/Dismount, Horn, Pistol -->
           <div class="btn-row">
             <div class="interact-slot">
               <div class="interact-label hidden" id="interact-label">INTERACT</div>
@@ -116,7 +111,6 @@ export class HudController {
             <button class="icon-btn" id="btn-pistol" aria-label="Draw or Holster Pistol">${ICONS.pistol}</button>
           </div>
 
-          <!-- Lower row: On-foot Sprint + Fire OR Scooter Separate Brake/Reverse + Accelerator -->
           <div class="btn-row" id="foot-row">
             <button class="icon-btn" id="btn-sprint" aria-label="Sprint">${ICONS.sprint}</button>
             <button class="icon-btn accent-fire hidden" id="btn-fire" aria-label="Fire Pistol">${ICONS.fire}</button>
@@ -129,7 +123,6 @@ export class HudController {
         </div>
       </div>
 
-      <!-- District Transition Cutscene Letterbox Overlay -->
       <div class="cutscene-overlay" id="cutscene-overlay">
         <div class="letterbox-top"></div>
         <div class="cutscene-banner">
@@ -140,25 +133,30 @@ export class HudController {
         <button class="cutscene-skip" id="btn-cutscene-skip">SKIP</button>
       </div>
 
-      <!-- Start Screen Modal -->
+      <!-- V2 Start Screen with Initial Asset Loading Bar -->
       <div class="modal-backdrop" id="modal-start">
         <div class="modal-card">
-          <div class="modal-title">LAST DELIVERY</div>
+          <div class="modal-title">LAST DELIVERY <span style="font-size:13px;color:#f5b856;letter-spacing:1px;">V2.0</span></div>
           <div class="modal-sub">
-            Deliver hot pizzas across Old Town and Northview City before the timer hits 0:00.
-            Watch out for customers who refuse to pay—and never stay out in the streets once the clock runs dry.
+            Golden-hour sunset deliveries across Old Town and Northview City.
+            Watch out for customers who refuse to pay—and reach Marco's Pizza Shop Safe Zone if the timer runs dry.
+          </div>
+          <div id="load-bar-wrap" style="margin-bottom:14px;">
+            <div style="font-size:11px;color:#b8c4d4;margin-bottom:6px;letter-spacing:0.6px;" id="load-status">LOADING ASSETS 0%</div>
+            <div style="height:6px;border-radius:99px;background:rgba(255,255,255,0.14);overflow:hidden;">
+              <div id="load-bar-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#e87a38,#ffd166);transition:width 0.12s linear;"></div>
+            </div>
           </div>
           <div class="modal-actions">
-            <button class="btn-primary" id="btn-start-game">START SHIFT</button>
+            <button class="btn-primary" id="btn-start-game" disabled style="opacity:0.45;">LOADING...</button>
           </div>
         </div>
       </div>
 
-      <!-- Settings / Pause Modal -->
       <div class="modal-backdrop hidden" id="modal-settings">
         <div class="modal-card">
           <div class="modal-title">SETTINGS</div>
-          <div class="modal-sub">Landscape controls tuned for mobile touch and desktop keyboard.</div>
+          <div class="modal-sub">Landscape controls and GPU presets tuned for OPPO A79 5G.</div>
 
           <div class="setting-row">
             <span>Look Sensitivity (<strong id="val-sens">1.0x</strong>)</span>
@@ -177,8 +175,8 @@ export class HudController {
             <input type="range" id="rng-horror" min="0" max="1" step="0.05" value="0.90" />
           </div>
           <div class="setting-row">
-            <span>Graphics Quality</span>
-            <button class="btn-secondary" id="btn-quality">HIGH</button>
+            <span>Graphics Preset</span>
+            <button class="btn-secondary" id="btn-quality">BALANCED</button>
           </div>
 
           <div class="modal-actions">
@@ -189,12 +187,11 @@ export class HudController {
         </div>
       </div>
 
-      <!-- Game Over Modal -->
       <div class="modal-backdrop hidden" id="modal-gameover">
         <div class="modal-card">
           <div class="modal-title" style="color:#ff5b5b;">CAUGHT IN THE DARK</div>
           <div class="modal-sub" id="gameover-stats">
-            The stalker claimed another late delivery. Stay fast and reach Marco's Pizza Shop Safe Zone when the sky turns dark.
+            The stalker claimed another late delivery. Stay fast and reach Marco's Pizza Shop Safe Zone when the sunset turns crimson.
           </div>
           <div class="modal-actions">
             <button class="btn-primary" id="btn-gameover-restart">RESTART SHIFT</button>
@@ -242,6 +239,10 @@ export class HudController {
       cutsceneSub: document.getElementById('cutscene-sub'),
       btnCutsceneSkip: document.getElementById('btn-cutscene-skip'),
       modalStart: document.getElementById('modal-start'),
+      loadBarWrap: document.getElementById('load-bar-wrap'),
+      loadStatus: document.getElementById('load-status'),
+      loadBarFill: document.getElementById('load-bar-fill'),
+      btnStartGame: document.getElementById('btn-start-game'),
       modalSettings: document.getElementById('modal-settings'),
       modalGameOver: document.getElementById('modal-gameover'),
       gameoverStats: document.getElementById('gameover-stats'),
@@ -254,14 +255,23 @@ export class HudController {
     };
   }
 
+  setLoadingProgress(ratio) {
+    const pct = Math.min(100, Math.round(ratio * 100));
+    this.el.loadBarFill.style.width = `${pct}%`;
+    this.el.loadStatus.textContent = pct >= 100 ? 'CITY READY' : `LOADING ASSETS ${pct}%`;
+    if (pct >= 100) {
+      this.el.btnStartGame.disabled = false;
+      this.el.btnStartGame.style.opacity = '1';
+      this.el.btnStartGame.textContent = 'START SHIFT';
+    }
+  }
+
   _bindControls() {
-    // 1. Joystick (2D walk on foot / 1D steering-only on scooter)
     const updateJoy = (clientX, clientY) => {
       const rect = this.el.joyBase.getBoundingClientRect();
       const cx = rect.left + rect.width / 2;
       const cy = rect.top + rect.height / 2;
-      const maxX = this.isRidingUI ? rect.width * 0.36 : rect.width * 0.36;
-      const maxY = this.isRidingUI ? 0 : rect.height * 0.36;
+      const maxX = rect.width * 0.36;
 
       let dx = clientX - cx;
       let dy = this.isRidingUI ? 0 : clientY - cy;
@@ -278,7 +288,7 @@ export class HudController {
           dy = (dy / len) * maxX;
         }
         this.input.moveX = dx / maxX;
-        this.input.moveY = -dy / maxX; // Up is +forward
+        this.input.moveY = -dy / maxX;
         this.input.steer = 0;
       }
       this.el.joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
@@ -307,7 +317,6 @@ export class HudController {
     });
     this.el.joyBase.addEventListener('pointercancel', resetJoy);
 
-    // 2. Swipe-to-Look on canvas (works simultaneously with left joystick & right pedals!)
     const canvas = document.getElementById('game-canvas');
     canvas.addEventListener('pointerdown', (e) => {
       if (this.lookPointerId !== null) return;
@@ -329,7 +338,6 @@ export class HudController {
     window.addEventListener('pointerup', endLook);
     window.addEventListener('pointercancel', endLook);
 
-    // 3. Hold Buttons (Gas, Brake/Reverse, Sprint)
     const bindHold = (btn, onChange) => {
       btn.addEventListener('pointerdown', (e) => {
         e.stopPropagation();
@@ -350,7 +358,6 @@ export class HudController {
     bindHold(this.el.btnBrake, (down) => { this.input.brake = down ? 1 : 0; });
     bindHold(this.el.btnSprint, (down) => { this.input.sprint = down; });
 
-    // 4. Tap Action Buttons
     const bindTap = (btn, fn) => {
       btn.addEventListener('pointerdown', (e) => {
         e.stopPropagation();
@@ -366,8 +373,8 @@ export class HudController {
     bindTap(this.el.btnSettings, () => this.cb.onToggleSettings());
     bindTap(this.el.btnCutsceneSkip, () => this.cb.onSkipCutscene());
 
-    // 5. Modals & Settings Sliders
-    document.getElementById('btn-start-game').addEventListener('click', () => {
+    this.el.btnStartGame.addEventListener('click', () => {
+      if (this.el.btnStartGame.disabled) return;
       this.el.modalStart.classList.add('hidden');
       this.cb.onStartGame();
     });
@@ -395,14 +402,13 @@ export class HudController {
     this.el.rngSfx.addEventListener('input', () => this.cb.onVolumeChange('sfx', parseFloat(this.el.rngSfx.value)));
     this.el.rngHorror.addEventListener('input', () => this.cb.onVolumeChange('horror', parseFloat(this.el.rngHorror.value)));
 
-    let qualityHigh = true;
     this.el.btnQuality.addEventListener('click', () => {
-      qualityHigh = !qualityHigh;
-      this.el.btnQuality.textContent = qualityHigh ? 'HIGH' : 'BALANCED';
-      this.cb.onQualityChange(qualityHigh ? 'high' : 'balanced');
+      this.qualityIdx = (this.qualityIdx + 1) % QUALITY_MODES.length;
+      const mode = QUALITY_MODES[this.qualityIdx];
+      this.el.btnQuality.textContent = mode.toUpperCase();
+      this.cb.onQualityChange(mode);
     });
 
-    // 6. Keyboard fallback for desktop testing
     window.addEventListener('keydown', (e) => {
       this.keys[e.code] = true;
       if (e.code === 'KeyE') this.cb.onInteract();
@@ -417,21 +423,27 @@ export class HudController {
     });
   }
 
-  getCombinedInput() {
+  getCombinedInput(out) {
     const k = this.keys;
     let mx = this.input.moveX;
     let my = this.input.moveY;
     let steer = this.input.steer;
     let throttle = this.input.throttle;
     let brake = this.input.brake;
-    let sprint = this.input.sprint || !!k['ShiftLeft'] || !!k['ShiftRight'];
+    const sprint = this.input.sprint || !!k['ShiftLeft'] || !!k['ShiftRight'];
 
     if (k['KeyA'] || k['ArrowLeft']) { mx = -1; steer = -1; }
     if (k['KeyD'] || k['ArrowRight']) { mx = 1; steer = 1; }
     if (k['KeyW'] || k['ArrowUp']) { my = 1; throttle = 1; }
     if (k['KeyS'] || k['ArrowDown']) { my = -1; brake = 1; }
 
-    return { moveX: mx, moveY: my, steer, throttle, brake, sprint };
+    out.moveX = mx;
+    out.moveY = my;
+    out.steer = steer;
+    out.throttle = throttle;
+    out.brake = brake;
+    out.sprint = sprint;
+    return out;
   }
 
   setRidingMode(riding, pistolEquipped) {
@@ -447,7 +459,7 @@ export class HudController {
     this.el.btnFire.classList.toggle('hidden', riding || !pistolEquipped);
   }
 
-  setContextButtons({ interactText, showMount, crosshairState }) {
+  setContextButtons(interactText, showMount, crosshairState) {
     if (interactText) {
       this.el.interactLabel.textContent = interactText;
       this.el.interactLabel.classList.remove('hidden');
@@ -491,7 +503,7 @@ export class HudController {
 
   showGameOver(deliveries, cash) {
     this.el.gameoverStats.textContent =
-      `Deliveries completed: ${deliveries} | Cash earned: $${cash}. Reach Marco's Pizza Shop Safe Zone when the sky turns dark!`;
+      `Deliveries completed: ${deliveries} | Cash earned: $${cash}. Reach Marco's Pizza Shop Safe Zone when the sunset turns crimson!`;
     this.el.modalGameOver.classList.remove('hidden');
   }
 
@@ -505,7 +517,6 @@ export class HudController {
       if (this.subtitleTimer <= 0) this.el.subtitlePill.classList.remove('visible');
     }
 
-    // Objective & Timer
     this.el.objTitle.textContent = state.objTitle;
     this.el.objSub.textContent = state.objSub;
     const mins = Math.floor(state.timer / 60);
@@ -515,28 +526,22 @@ export class HudController {
       : `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
     this.el.timerBadge.classList.toggle('urgent', state.horrorActive || state.timer <= 18);
 
-    // Cash & Average Star Rating
     this.el.statCash.textContent = `$${state.cash}`;
     this.el.statStars.innerHTML = `${ICONS.star}<span>${state.avgRating.toFixed(1)}</span>`;
-
-    // District tag
     this.el.districtTag.textContent = state.playerPos.z < 0 ? 'NORTHVIEW CITY' : 'OLD TOWN';
 
-    // Waypoint arrow & distance in meters
     const dx = state.waypoint.x - state.playerPos.x;
     const dz = state.waypoint.z - state.playerPos.z;
     const dist = Math.round(Math.hypot(dx, dz));
     this.el.wpDist.textContent = `${dist} m`;
-    const worldAngle = Math.atan2(dx, -dz); // 0 = North (-Z)
+    const worldAngle = Math.atan2(dx, -dz);
     const relAngle = worldAngle + state.cameraYaw;
     this.el.wpArrow.style.transform = `rotate(${(relAngle * 180) / Math.PI}deg)`;
 
-    // Auto-hiding stamina bar (visible only when < 98% and on foot)
     const showStamina = !state.isRiding && state.stamina < 0.98;
     this.el.staminaWrap.classList.toggle('visible', showStamina);
     this.el.staminaFill.style.width = `${Math.round(state.stamina * 100)}%`;
 
-    // Horror proximity red vignette
     if (state.horrorActive) {
       const prox = Math.max(0, Math.min(1, 1 - state.stalkerDist / 45));
       this.el.vignette.style.opacity = String(0.18 + prox * 0.72);
@@ -544,7 +549,6 @@ export class HudController {
       this.el.vignette.style.opacity = '0';
     }
 
-    // Draw Circular Minimap
     this._drawMinimap(state);
   }
 
@@ -554,41 +558,38 @@ export class HudController {
     const h = 160;
     const cx = w / 2;
     const cy = h / 2;
-    const scale = 0.56; // pixels per meter
+    const scale = 0.56;
 
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = state.horrorActive ? '#1a0c12' : '#161c24';
+    ctx.fillStyle = state.horrorActive ? '#1a0c12' : '#1b1822';
     ctx.fillRect(0, 0, w, h);
 
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.rotate(state.cameraYaw); // Rotate map so "up" is player's forward look direction
+    ctx.rotate(state.cameraYaw);
 
-    // Draw Roads
-    ctx.strokeStyle = '#3c4552';
+    ctx.strokeStyle = '#484552';
     ctx.lineWidth = 8;
-    for (const rx of V_ROADS) {
-      const mx = (rx - state.playerPos.x) * scale;
+    for (let i = 0; i < V_ROADS.length; i++) {
+      const mx = (V_ROADS[i] - state.playerPos.x) * scale;
       ctx.beginPath();
       ctx.moveTo(mx, (-230 - state.playerPos.z) * scale);
       ctx.lineTo(mx, (230 - state.playerPos.z) * scale);
       ctx.stroke();
     }
-    for (const rz of H_ROADS) {
-      const mz = (rz - state.playerPos.z) * scale;
+    for (let i = 0; i < H_ROADS.length; i++) {
+      const mz = (H_ROADS[i] - state.playerPos.z) * scale;
       ctx.beginPath();
       ctx.moveTo((-195 - state.playerPos.x) * scale, mz);
       ctx.lineTo((195 - state.playerPos.x) * scale, mz);
       ctx.stroke();
     }
 
-    // Pizza Shop Safe Zone marker (green square)
     const psX = (state.pizzaShopPos.x - state.playerPos.x) * scale;
     const psZ = (state.pizzaShopPos.z - state.playerPos.z) * scale;
     ctx.fillStyle = '#43c987';
     ctx.fillRect(psX - 4, psZ - 4, 8, 8);
 
-    // Police Station marker (blue dot)
     const polX = (state.policePos.x - state.playerPos.x) * scale;
     const polZ = (state.policePos.z - state.playerPos.z) * scale;
     ctx.fillStyle = '#4895ff';
@@ -596,15 +597,13 @@ export class HudController {
     ctx.arc(polX, polZ, 3.5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Active Waypoint marker (amber pulse)
     const wpX = (state.waypoint.x - state.playerPos.x) * scale;
     const wpZ = (state.waypoint.z - state.playerPos.z) * scale;
-    ctx.fillStyle = state.horrorActive ? '#45e08a' : '#f5c851';
+    ctx.fillStyle = state.horrorActive ? '#45e08a' : '#ffbd4a';
     ctx.beginPath();
     ctx.arc(wpX, wpZ, 5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Stalker radar blip during Horror Hunt
     if (state.horrorActive && state.stalkerPos) {
       const stX = (state.stalkerPos.x - state.playerPos.x) * scale;
       const stZ = (state.stalkerPos.z - state.playerPos.z) * scale;
@@ -616,7 +615,6 @@ export class HudController {
 
     ctx.restore();
 
-    // Player forward directional arrow at center
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
     ctx.moveTo(cx, cy - 7);

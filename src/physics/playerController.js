@@ -2,13 +2,16 @@ import * as THREE from 'three';
 import { moveWithSweptCollision } from './collision.js';
 import { isOnRoad, FOOTPATH_Y } from '../world/cityBuilder.js';
 
+// Pre-allocated scratch objects (zero per-frame GC allocations)
+const _camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _shotOrigin = new THREE.Vector3();
+const _shotDir = new THREE.Vector3();
+
 /**
- * First-Person Player Controller:
- * - Grounded walking/sprint momentum with capsule wall-sliding and curb step-up
- * - Head-bob synced to realistic shoe-step audio
- * - Sprint FOV kick + auto-hiding stamina bar + pizza carry weight/sway
- * - Responsive swipe-to-look (1.7x base sensitivity * user slider 0.5x..3.0x)
- * - Pistol draw/holster, muzzle flash, recoil kick, and crosshair hitscan
+ * V2 First-Person Player Controller:
+ * - Zero per-frame heap allocations
+ * - Minimum capsule radius 0.38m (paired with camera.near = 0.12 to eliminate wall clipping)
+ * - Uses single pooled pistol muzzle flash PointLight (intensity 0 when idle)
  */
 export class PlayerController {
   constructor(camera, pizzaHands, pistolView, audio) {
@@ -23,9 +26,9 @@ export class PlayerController {
     this.pitch = 0;
 
     this.eyeHeight = 1.66;
-    this.radius = 0.42;
+    this.radius = 0.38;
 
-    this.stamina = 1.0; // 0..1
+    this.stamina = 1.0;
     this.staminaExhausted = false;
     this.isSprinting = false;
     this.carryingPizza = false;
@@ -37,11 +40,9 @@ export class PlayerController {
     this.muzzleTimer = 0;
     this.fireCooldown = 0;
 
-    // Look sensitivity: 1.7x responsive baseline * user slider (0.5..3.0)
     this.baseSensitivity = 0.0052 * 1.7;
     this.sensitivityMultiplier = 1.0;
 
-    // Attach first-person viewmodels to camera
     this.camera.add(this.pizzaHands);
     this.camera.add(this.pistolView.group);
   }
@@ -49,15 +50,18 @@ export class PlayerController {
   reset(spawnPos) {
     this.pos.copy(spawnPos);
     this.vel.set(0, 0, 0);
-    this.yaw = Math.PI / 2; // Facing West toward Pizza Shop door
+    this.yaw = Math.PI / 2;
     this.pitch = 0;
     this.stamina = 1.0;
     this.staminaExhausted = false;
     this.carryingPizza = false;
     this.pistolEquipped = false;
     this.recoil = 0;
+    this.muzzleTimer = 0;
     this.pizzaHands.visible = false;
     this.pistolView.group.visible = false;
+    this.pistolView.muzzleFlash.visible = false;
+    this.pistolView.muzzleLight.intensity = 0;
   }
 
   setLookSensitivity(mult) {
@@ -99,30 +103,31 @@ export class PlayerController {
     this.recoil = 1.0;
     this.muzzleTimer = 0.055;
     this.pistolView.muzzleFlash.visible = true;
+    this.pistolView.muzzleLight.intensity = 9.0;
     this.pitch = Math.min(1.32, this.pitch + 0.045);
 
     if (this.audio) this.audio.playGunshot();
 
-    const origin = new THREE.Vector3();
-    const dir = new THREE.Vector3();
-    this.camera.getWorldPosition(origin);
-    this.camera.getWorldDirection(dir);
-    if (onShotFired) onShotFired(origin, dir);
+    this.camera.getWorldPosition(_shotOrigin);
+    this.camera.getWorldDirection(_shotDir);
+    if (onShotFired) onShotFired(_shotOrigin, _shotDir);
     return true;
   }
 
-  update(dt, moveInput, wantSprint, colliders) {
+  update(dt, moveX, moveY, wantSprint, colliders) {
     if (this.fireCooldown > 0) this.fireCooldown -= dt;
     if (this.muzzleTimer > 0) {
       this.muzzleTimer -= dt;
-      if (this.muzzleTimer <= 0) this.pistolView.muzzleFlash.visible = false;
+      if (this.muzzleTimer <= 0) {
+        this.pistolView.muzzleFlash.visible = false;
+        this.pistolView.muzzleLight.intensity = 0;
+      }
     }
     this.recoil = THREE.MathUtils.lerp(this.recoil, 0, Math.min(1, dt * 14));
 
-    const mag = Math.min(1, Math.hypot(moveInput.x, moveInput.y));
+    const mag = Math.min(1, Math.hypot(moveX, moveY));
     const moving = mag > 0.08;
 
-    // Sprint & Stamina logic
     if (wantSprint && moving && !this.staminaExhausted && this.stamina > 0.04) {
       this.isSprinting = true;
       this.stamina = Math.max(0, this.stamina - dt * 0.24);
@@ -137,44 +142,38 @@ export class PlayerController {
     const sprintSpeed = this.carryingPizza ? 5.7 : 7.0;
     const targetSpeed = (this.isSprinting ? sprintSpeed : walkSpeed) * mag;
 
-    // Compute world movement vector relative to camera yaw
     const forwardX = -Math.sin(this.yaw);
     const forwardZ = -Math.cos(this.yaw);
     const rightX = Math.cos(this.yaw);
     const rightZ = -Math.sin(this.yaw);
 
-    const wishX = (forwardX * moveInput.y + rightX * moveInput.x);
-    const wishZ = (forwardZ * moveInput.y + rightZ * moveInput.x);
+    const wishX = forwardX * moveY + rightX * moveX;
+    const wishZ = forwardZ * moveY + rightZ * moveX;
     const wishLen = Math.hypot(wishX, wishZ) || 1;
 
     const targetVx = moving ? (wishX / wishLen) * targetSpeed : 0;
     const targetVz = moving ? (wishZ / wishLen) * targetSpeed : 0;
 
-    // Smooth grounded acceleration & friction
     const accelRate = moving ? 11.5 : 13.0;
     this.vel.x = THREE.MathUtils.lerp(this.vel.x, targetVx, Math.min(1, dt * accelRate));
     this.vel.z = THREE.MathUtils.lerp(this.vel.z, targetVz, Math.min(1, dt * accelRate));
 
-    const disp = { x: this.vel.x * dt, z: this.vel.z * dt };
-    moveWithSweptCollision(this.pos, this.vel, disp, this.radius, colliders, 0.0);
+    // Tight sub-stepped swept collision against walls, counters, cars, poles, AND parked scooter
+    moveWithSweptCollision(this.pos, this.vel, this.vel.x * dt, this.vel.z * dt, this.radius, colliders, 0.0);
 
-    // Smooth curb step-up
     const onRoadNow = isOnRoad(this.pos.x, this.pos.z, 0.0);
     const groundY = onRoadNow ? 0.0 : FOOTPATH_Y;
     this.pos.y = THREE.MathUtils.lerp(this.pos.y, groundY, Math.min(1, dt * 14));
 
-    // Grounded head-bob synced to shoe footsteps
     const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
     let bobY = 0;
     let bobX = 0;
     if (horizSpeed > 0.45) {
       const freq = this.isSprinting ? 11.8 : 7.8;
       this.bobPhase += dt * freq;
-      const s = Math.sin(this.bobPhase);
-      bobY = Math.abs(s) * (this.isSprinting ? 0.068 : 0.042);
+      bobY = Math.abs(Math.sin(this.bobPhase)) * (this.isSprinting ? 0.068 : 0.042);
       bobX = Math.cos(this.bobPhase * 0.5) * 0.025;
 
-      // Trigger footstep audio on bottom of stride trough
       const stepSign = Math.cos(this.bobPhase) >= 0 ? 1 : -1;
       if (stepSign !== this.lastStepSign) {
         this.lastStepSign = stepSign;
@@ -184,7 +183,6 @@ export class PlayerController {
       this.bobPhase = 0;
     }
 
-    // Apply camera transform + smooth Sprint FOV boost
     const targetFov = this.isSprinting ? 78 : 70;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 7));
@@ -196,15 +194,11 @@ export class PlayerController {
       this.pos.y + this.eyeHeight + bobY,
       this.pos.z + rightZ * bobX
     );
-    this.camera.quaternion.setFromEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ'));
+    _camEuler.set(this.pitch, this.yaw, 0, 'YXZ');
+    this.camera.quaternion.setFromEuler(_camEuler);
 
-    // Animate held pizza box sway or pistol recoil
     if (this.carryingPizza) {
-      this.pizzaHands.position.set(
-        Math.cos(this.bobPhase * 0.5) * 0.018,
-        Math.sin(this.bobPhase) * 0.014,
-        0
-      );
+      this.pizzaHands.position.set(Math.cos(this.bobPhase * 0.5) * 0.018, Math.sin(this.bobPhase) * 0.014, 0);
       this.pizzaHands.rotation.z = Math.cos(this.bobPhase * 0.5) * 0.025;
     }
     if (this.pistolEquipped) {

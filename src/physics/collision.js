@@ -1,9 +1,8 @@
-import * as THREE from 'three';
-
 /**
- * Exact-fit AABB & OBB collision solver with sub-stepped swept movement
- * and Minimum Translation Vector (MTV) push-out so neither player nor
- * scooter ever ghosts/tunnels through walls, cars, counters, or poles.
+ * Exact-fit AABB & OBB collision solver with tight sub-stepped swept movement
+ * (maxSubStep <= 0.24m) and Minimum Translation Vector (MTV) push-out.
+ * ZERO per-frame heap allocations (uses pre-allocated scratch result objects)
+ * to eliminate GC stutters on mobile GPUs/WebViews.
  */
 
 export function makeAABB(minX, maxX, minZ, maxZ, tag = 'solid', active = true) {
@@ -14,57 +13,62 @@ export function makeOBB(cx, cz, halfW, halfL, yaw, tag = 'vehicle', active = tru
   return { type: 'obb', cx, cz, halfW, halfL, yaw, tag, active };
 }
 
-function resolveCircleAABB(pos, radius, box) {
-  const closestX = Math.max(box.minX, Math.min(pos.x, box.maxX));
-  const closestZ = Math.max(box.minZ, Math.min(pos.z, box.maxZ));
-  const dx = pos.x - closestX;
-  const dz = pos.z - closestZ;
+// Pre-allocated scratch structs (zero GC churn inside game loop)
+const _hit = { hit: false, nx: 0, nz: 0, pen: 0, tag: null };
+const _res = { collided: false, maxImpact: 0, hitTag: null, nx: 0, nz: 0 };
+
+function resolveCircleAABB(px, pz, radius, box, out) {
+  const closestX = px < box.minX ? box.minX : (px > box.maxX ? box.maxX : px);
+  const closestZ = pz < box.minZ ? box.minZ : (pz > box.maxZ ? box.maxZ : pz);
+  const dx = px - closestX;
+  const dz = pz - closestZ;
   const distSq = dx * dx + dz * dz;
 
-  if (distSq >= radius * radius) return null;
-
-  let nx = 0;
-  let nz = 0;
-  let pen = 0;
+  if (distSq >= radius * radius) {
+    out.hit = false;
+    return false;
+  }
 
   if (distSq > 1e-8) {
     const dist = Math.sqrt(distSq);
-    nx = dx / dist;
-    nz = dz / dist;
-    pen = radius - dist;
+    out.nx = dx / dist;
+    out.nz = dz / dist;
+    out.pen = radius - dist;
   } else {
-    // Center is inside AABB: push out along nearest face
-    const left = Math.abs(pos.x - box.minX);
-    const right = Math.abs(box.maxX - pos.x);
-    const top = Math.abs(pos.z - box.minZ);
-    const bottom = Math.abs(box.maxZ - pos.z);
+    const left = Math.abs(px - box.minX);
+    const right = Math.abs(box.maxX - px);
+    const top = Math.abs(pz - box.minZ);
+    const bottom = Math.abs(box.maxZ - pz);
     const m = Math.min(left, right, top, bottom);
-    if (m === left) { nx = -1; pen = left + radius; }
-    else if (m === right) { nx = 1; pen = right + radius; }
-    else if (m === top) { nz = -1; pen = top + radius; }
-    else { nz = 1; pen = bottom + radius; }
+    if (m === left) { out.nx = -1; out.nz = 0; out.pen = left + radius; }
+    else if (m === right) { out.nx = 1; out.nz = 0; out.pen = right + radius; }
+    else if (m === top) { out.nx = 0; out.nz = -1; out.pen = top + radius; }
+    else { out.nx = 0; out.nz = 1; out.pen = bottom + radius; }
   }
-
-  return { nx, nz, pen, tag: box.tag };
+  out.tag = box.tag;
+  out.hit = true;
+  return true;
 }
 
-function resolveCircleOBB(pos, radius, obb) {
+function resolveCircleOBB(px, pz, radius, obb, out) {
   const cos = Math.cos(-obb.yaw);
   const sin = Math.sin(-obb.yaw);
-  const relX = pos.x - obb.cx;
-  const relZ = pos.z - obb.cz;
+  const relX = px - obb.cx;
+  const relZ = pz - obb.cz;
 
-  // Transform circle center into OBB local space
   const localX = relX * cos - relZ * sin;
   const localZ = relX * sin + relZ * cos;
 
-  const closestX = Math.max(-obb.halfW, Math.min(localX, obb.halfW));
-  const closestZ = Math.max(-obb.halfL, Math.min(localZ, obb.halfL));
+  const closestX = localX < -obb.halfW ? -obb.halfW : (localX > obb.halfW ? obb.halfW : localX);
+  const closestZ = localZ < -obb.halfL ? -obb.halfL : (localZ > obb.halfL ? obb.halfL : localZ);
   const dx = localX - closestX;
   const dz = localZ - closestZ;
   const distSq = dx * dx + dz * dz;
 
-  if (distSq >= radius * radius) return null;
+  if (distSq >= radius * radius) {
+    out.hit = false;
+    return false;
+  }
 
   let lnx = 0;
   let lnz = 0;
@@ -86,72 +90,95 @@ function resolveCircleOBB(pos, radius, obb) {
     }
   }
 
-  // Rotate normal back to world space
   const wCos = Math.cos(obb.yaw);
   const wSin = Math.sin(obb.yaw);
-  const nx = lnx * wCos - lnz * wSin;
-  const nz = lnx * wSin + lnz * wCos;
-
-  return { nx, nz, pen, tag: obb.tag };
+  out.nx = lnx * wCos - lnz * wSin;
+  out.nz = lnx * wSin + lnz * wCos;
+  out.pen = pen;
+  out.tag = obb.tag;
+  out.hit = true;
+  return true;
 }
 
 /**
- * Moves a circular body from `pos` by `displacement` using sub-stepped swept collision.
- * Resolves overlaps with MTV push-out and removes only the inward velocity component.
+ * Moves a circular body from `pos` by `(dispX, dispZ)` using sub-stepped swept collision
+ * (strictly maxSubStep <= 0.24m). Returns a shared scratch result object (zero GC churn).
  */
-export function moveWithSweptCollision(pos, vel, displacement, radius, colliders, bounce = 0.08) {
-  const dist = Math.hypot(displacement.x, displacement.z);
-  const maxStep = Math.max(0.18, radius * 0.42);
-  const steps = Math.max(1, Math.min(12, Math.ceil(dist / maxStep)));
-  const stepX = displacement.x / steps;
-  const stepZ = displacement.z / steps;
+export function moveWithSweptCollision(pos, vel, dispX, dispZ, radius, colliders, bounce = 0.08) {
+  const dist = Math.hypot(dispX, dispZ);
+  const maxStep = Math.min(0.24, Math.max(0.14, radius * 0.4));
+  const steps = Math.max(1, Math.min(16, Math.ceil(dist / maxStep)));
+  const stepX = dispX / steps;
+  const stepZ = dispZ / steps;
 
-  let maxImpact = 0;
-  let hitTag = null;
-  const hitNormal = new THREE.Vector2(0, 0);
+  _res.collided = false;
+  _res.maxImpact = 0;
+  _res.hitTag = null;
+  _res.nx = 0;
+  _res.nz = 0;
 
   for (let s = 0; s < steps; s++) {
     pos.x += stepX;
     pos.z += stepZ;
 
-    // Two solver passes per sub-step for clean corner sliding
+    // Two solver passes per sub-step for rock-solid corner sliding
     for (let iter = 0; iter < 2; iter++) {
       for (let i = 0; i < colliders.length; i++) {
         const c = colliders[i];
         if (!c || c.active === false) continue;
 
-        const hit = c.type === 'obb'
-          ? resolveCircleOBB(pos, radius, c)
-          : resolveCircleAABB(pos, radius, c);
+        const didHit = c.type === 'obb'
+          ? resolveCircleOBB(pos.x, pos.z, radius, c, _hit)
+          : resolveCircleAABB(pos.x, pos.z, radius, c, _hit);
 
-        if (hit) {
-          pos.x += hit.nx * hit.pen;
-          pos.z += hit.nz * hit.pen;
+        if (didHit) {
+          pos.x += _hit.nx * _hit.pen;
+          pos.z += _hit.nz * _hit.pen;
 
-          const vn = vel.x * hit.nx + vel.z * hit.nz;
+          const vn = vel.x * _hit.nx + vel.z * _hit.nz;
           if (vn < 0) {
             const impact = -vn;
-            if (impact > maxImpact) {
-              maxImpact = impact;
-              hitTag = hit.tag;
-              hitNormal.set(hit.nx, hit.nz);
+            if (impact > _res.maxImpact) {
+              _res.maxImpact = impact;
+              _res.hitTag = _hit.tag;
+              _res.nx = _hit.nx;
+              _res.nz = _hit.nz;
+              _res.collided = true;
             }
-            // Zero inward component (+ subtle speed-scaled restitution)
             const rest = impact > 3.5 ? bounce : 0;
-            vel.x -= (1 + rest) * vn * hit.nx;
-            vel.z -= (1 + rest) * vn * hit.nz;
+            vel.x -= (1 + rest) * vn * _hit.nx;
+            vel.z -= (1 + rest) * vn * _hit.nz;
           }
         }
       }
     }
   }
 
-  return { collided: maxImpact > 0.1, maxImpact, hitTag, hitNormal };
+  return _res;
 }
 
 /**
- * Updates small knockback-reactive props (traffic cones, cardboard boxes, trash bins)
- * when bumped by the player or scooter.
+ * Pushes a static point (such as a fallen NPC body or cash drop) cleanly out of
+ * any solid collider so it never embeds inside a wall or counter.
+ */
+export function clampPointOutsideColliders(pos, radius, colliders) {
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      if (!c || c.active === false) continue;
+      const didHit = c.type === 'obb'
+        ? resolveCircleOBB(pos.x, pos.z, radius, c, _hit)
+        : resolveCircleAABB(pos.x, pos.z, radius, c, _hit);
+      if (didHit) {
+        pos.x += _hit.nx * _hit.pen;
+        pos.z += _hit.nz * _hit.pen;
+      }
+    }
+  }
+}
+
+/**
+ * Updates small knockback-reactive props with distance culling (> 95m hidden).
  */
 export function updateKnockbackProps(props, dt, moverPos, moverVel, moverRadius, onHit) {
   const moverSpeed = Math.hypot(moverVel.x, moverVel.z);
@@ -159,9 +186,14 @@ export function updateKnockbackProps(props, dt, moverPos, moverVel, moverRadius,
     const p = props[i];
     const dx = p.mesh.position.x - moverPos.x;
     const dz = p.mesh.position.z - moverPos.z;
-    const minDist = moverRadius + p.radius;
     const dSq = dx * dx + dz * dz;
 
+    // Distance culling for tiny props beyond 95m
+    const visible = dSq < 9025; // 95^2
+    if (p.mesh.visible !== visible) p.mesh.visible = visible;
+    if (!visible && !p.active) continue;
+
+    const minDist = moverRadius + p.radius;
     if (dSq < minDist * minDist && dSq > 1e-6) {
       const d = Math.sqrt(dSq);
       const nx = dx / d;

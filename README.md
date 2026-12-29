@@ -1,17 +1,16 @@
-# LAST DELIVERY
+# LAST DELIVERY — Version 2.0 (Sunset Realism & Mobile Performance Overhaul)
 
 Offline-ready 3D open-world pizza delivery and survival-horror mobile game built with **Three.js + Vite + Capacitor (Android)**.
 
 ## Target Device
-- **OPPO A79 5G** (Android 15, MediaTek Dimensity 6020) — landscape orientation locked, tuned High/Balanced graphics modes, 100% procedural offline assets and synthesized 3D Web Audio.
+- **OPPO A79 5G** (Android 15, MediaTek Dimensity 6020, Mali-G57 MC2 GPU) — landscape orientation locked, capped `pixelRatio` (Low `1.0` / Balanced `1.35` / High `1.5`), merged static city geometry + `InstancedMesh` street props, zero dynamic streetlamp PointLight spam, and zero per-frame GC churn.
 
-## Features
-- **Core Delivery Loop**: Enter Marco's Pizza Shop through its hinged glass door, pick up the order, load it onto your parked scooter's rear rack, ride across two connected city districts, and deliver for a 1–5 star rating.
-- **Non-Paying Customer Encounters**: ~30% of deliveries refuse to pay, displaying `"HE IS NOT GIVING MONEY!"`. Walk away or draw your pistol to confront them with directional knockback, articulated ragdoll collapse, cash drops, fleeing bystanders, and Police Station proximity warnings.
-- **Supernatural Horror Hunt**: Letting the delivery timer hit `0:00` shifts the city into an eerie dark storm and unleashes a tall stalker entity with 3D proximity horror audio and teleport bursts. Reach the lit Pizza Shop Safe Zone to survive.
-- **2-District Open City**: Old Town (Pizza District) and Northview City (City Hospital, Police Station, Petrol Station, Central Park, Commercial Towers) with GTA-style district transition cutscenes and verified road/doorway pole clearance.
-- **Realistic 2-Wheel Scooter Physics**: Bicycle steering geometry, dynamic banking/lean, suspension pitch/bounce, coasting inertia, progressive braking/reverse, and live first-person dashboard speedometer.
-- **Android Background Audio Fix**: Dual-layer Web Audio lifecycle suspend/resume (`visibilitychange`, `pagehide`, `blur`) plus patched `MainActivity.java` `onPause`/`onResume` WebView pause/timer hooks.
+## What's New in V2.0
+- **Mobile Anti-Lag Architecture**: Static city shells, sidewalks, roofs, and roads merged via `mergeGeometries`; street poles, lamp heads, AC units, and park trees rendered via `THREE.InstancedMesh`; single shadow-casting Sunset Sun (`1024x1024` tight `±32m` player-following shadow frustum) + 1 HemisphereLight + baked Sunset `PMREM` envMap + max 1 pooled PointLight for pistol muzzle flash.
+- **Permanent Golden-Hour Sunset**: Custom GLSL gradient sunset sky dome with glowing low sun disc and cloud bands, warm golden-haze fog, metallic sunset reflections, and smooth blood-crimson eclipse transition during Horror Hunts.
+- **Sculpted Realistic Metallic Cars & Upgraded Scooter**: Contoured `ExtrudeGeometry` automotive silhouettes with sloped hoods, recessed grilles, angled windshields, A/B/C pillars, wheel-well arches, rotating alloy wheels, and mobile-optimized metallic PBR paint (`MeshStandardMaterial`).
+- **Human-Like Articulated Characters**: High-detail procedural matte-skin face textures (irises, eyelids, eyebrows, nose, lips), distinct 3D hairstyles, detailed fabric clothing textures (collars, buttons, zippers, denim weave, aprons), and natural animations.
+- **Zero Clipping & Ragdoll Ground Clamp**: Solid parked-scooter OBB collider when on foot, `<= 0.24m` sub-stepped swept collision, `camera.near = 0.12`, and wall/ground-clamped shot NPC collapse so fallen bodies and cash drops always rest cleanly on top of the surface.
 
 ## Local Development & Build
 ```bash
@@ -21,4 +20,4 @@ npm run build
 ```
 
 ## Android APK Build (GitHub Actions)
-Push this repository to GitHub (`main` or `master`) and the pre-configured workflow `.github/workflows/build-apk.yml` will automatically compile and upload `LastDelivery-debug-apk` (`app-debug.apk`).
+Push to `main` or `master` to automatically compile **`LastDelivery-V2-debug-apk`** (`versionCode 2`, `versionName "2.0-sunset-realism"`, landscape-locked, with `MainActivity.java` WebView background audio pause/resume).
