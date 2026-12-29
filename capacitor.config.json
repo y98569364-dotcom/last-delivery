@@ -1,0 +1,15 @@
+{
+  "appId": "com.lastdelivery.game",
+  "appName": "Last Delivery",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "android": {
+    "backgroundColor": "#0a0c10",
+    "allowMixedContent": true,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}
